@@ -17,8 +17,10 @@ import { dateRangeStart, localISODate } from '../lib/date-range'
 import { automaticReviewCutoff, isTransactionAutoReviewed, isTransactionReviewed, duplicateTransactionIds, isClosingSale } from '../lib/transaction-review'
 import { SourceBadge } from '../components/SourceBadge'
 import { useConfirmDialog } from '../components/ConfirmDialog'
+import { useMediaQuery } from '../lib/use-media-query'
 
 export default function Transactions() {
+  const isDesktop = useMediaQuery('(min-width:768px)')
   const { data, setTransactionsReviewed, deleteTransaction, archiveTransactions, dismissDuplicateFlags, restoreTransaction, dateRange, setSavedTransactionViews } = useStore()
   const { transactions, accounts } = useScoped()
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
@@ -32,6 +34,14 @@ export default function Transactions() {
   const [showArchived, setShowArchived] = useState(false)
   const [review, setReview] = usePersistentState('simonfire.transactions.review', 'all')
   const [searchParams, setSearchParams] = useSearchParams()
+  const requestedTransaction = searchParams.get('transaction')
+  const requestedQuery = searchParams.get('q')
+  useEffect(() => { if (requestedQuery != null) setSymbol(requestedQuery) }, [requestedQuery, setSymbol])
+  const drawerTransaction = transactions.find((t) => t.id === (requestedTransaction ?? selectedTransaction?.id)) ?? null
+  const selectTransaction = (transaction: Transaction | null) => {
+    setSelectedTransaction(transaction)
+    if (requestedTransaction != null) setSearchParams((params) => { const next = new URLSearchParams(params); next.delete('transaction'); return next }, { replace: true })
+  }
   const requestedReview = searchParams.get('review')
   useEffect(() => {
     if (requestedReview !== 'duplicates') return
@@ -44,7 +54,6 @@ export default function Transactions() {
   }, [requestedReview, setReview, setType, setSymbol, setFrom, setTo, setSearchParams])
   const savedViews = data.savedTransactionViews ?? []
   const setSavedViews = setSavedTransactionViews
-  const [visibleCount, setVisibleCount] = useState(200)
   const deferredSymbol = useDeferredValue(symbol)
   const [activeView, setActiveView] = useState<number | null>(null)
   const dialogs = useConfirmDialog()
@@ -52,27 +61,37 @@ export default function Transactions() {
   const accName = (id: string) => accounts.find((a) => a.id === id)?.name ?? ''
 
   const duplicateIds = useMemo(() => duplicateTransactionIds(transactions), [transactions])
-  const reviewedCount = transactions.filter((t) => isTransactionReviewed(t)).length
+  const reviewedCount = useMemo(() => transactions.filter((t) => isTransactionReviewed(t)).length, [transactions])
   const missingPlCount = useMemo(() => transactions.filter((transaction) => isClosingSale(transaction) && transaction.pl == null).length, [transactions])
   const missingSymbolCount = useMemo(() => transactions.filter((transaction) => transaction.type === 'Dividend' && !transaction.symbol).length, [transactions])
 
   const filtered = useMemo(
-    () =>
-      transactions.filter((t) => {
+    () => {
+      const normalizedSymbol = deferredSymbol.toLowerCase()
+      const start = from || (review === 'duplicates' ? '' : dateRangeStart(dateRange))
+      const end = to || (review === 'duplicates' ? '' : localISODate())
+      return transactions.filter((t) => {
         if (type !== 'all' && t.type !== type) return false
-        if (deferredSymbol && !(t.symbol ?? '').toLowerCase().includes(deferredSymbol.toLowerCase())) return false
+        if (normalizedSymbol && !(t.symbol ?? '').toLowerCase().includes(normalizedSymbol)) return false
         if (review === 'reviewed' && !isTransactionReviewed(t)) return false
         if (review === 'needs-review' && isTransactionReviewed(t)) return false
         if (review === 'missing-pl' && !(isClosingSale(t) && t.pl == null)) return false
         if (review === 'missing-symbol' && !(t.type === 'Dividend' && !t.symbol)) return false
         if (review === 'duplicates' && !duplicateIds.has(t.id)) return false
-        const globalFrom = review === 'duplicates' ? '' : dateRangeStart(dateRange)
-        if ((from || globalFrom) && t.date < (from || globalFrom)) return false
-        if ((to || (review === 'duplicates' ? '' : localISODate())) && t.date > (to || localISODate())) return false
+        if (start && t.date < start) return false
+        if (end && t.date > end) return false
         return true
-      }),
+      })
+    },
     [transactions, type, deferredSymbol, review, duplicateIds, from, to, dateRange],
   )
+
+  // Reset before rendering a changed filter result, so a previously expanded list
+  // never mounts thousands of rows for a new search or account scope.
+  const [visibility, setVisibility] = useState({ filtered, count: 200 })
+  if (visibility.filtered !== filtered) setVisibility({ filtered, count: 200 })
+  const visibleCount = visibility.filtered === filtered ? visibility.count : 200
+  const visibleTransactions = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
 
   const filteredDuplicateIds = filtered.filter((t) => duplicateIds.has(t.id)).map((t) => t.id)
   const selectedVisible = filtered.filter((t) => selectedIds.has(t.id)).map((t) => t.id)
@@ -211,7 +230,7 @@ export default function Transactions() {
         <span className="ml-auto text-xs text-faint">{filtered.length} transactions</span>
       </div>
 
-      <TransferMatcher onSelect={setSelectedTransaction}/>
+      <TransferMatcher onSelect={selectTransaction}/>
       <AiCategorization transactions={filtered} selectedIds={selectedVisible}/>
       <p className="mb-3 text-xs text-muted">Transactions before {shortDate(automaticReviewCutoff())} are automatically reviewed to keep your queue focused on the last four months. Data-quality warnings still apply. Undo review to bring an older record back into the queue.</p>
       <div className="mb-3 flex flex-wrap items-center gap-3 text-xs">
@@ -220,7 +239,7 @@ export default function Transactions() {
         <Button disabled={!selectedVisible.length} onClick={() => reviewSelected(true)}>Mark reviewed</Button>
         <Button disabled={!selectedVisible.length} onClick={() => reviewSelected(false)}>Undo review</Button>
       </div>
-      <div className="card hidden overflow-x-auto p-0 md:block">
+      {isDesktop ? <div className="card overflow-x-auto p-0">
         <table className="w-full min-w-[900px] text-sm">
           <thead>
             <tr className="border-b border-border-soft text-left text-xs text-muted">
@@ -239,8 +258,8 @@ export default function Transactions() {
             </tr>
           </thead>
           <tbody>
-            {filtered.slice(0, visibleCount).map((t) => (
-              <tr key={t.id} onClick={() => setSelectedTransaction(t)} className="group cursor-pointer border-b border-border-soft hover:bg-surface-2/40">
+            {visibleTransactions.map((t) => (
+              <tr key={t.id} onClick={() => selectTransaction(t)} className="group cursor-pointer border-b border-border-soft hover:bg-surface-2/40">
                 <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selectedIds.has(t.id)} onChange={() => toggleSelected(t.id)}/></td>
                 <td className="whitespace-nowrap px-4 py-3 text-xs"><span className={isTransactionReviewed(t) ? 'text-pos' : 'text-faint'} title={t.review ? `Last reviewed ${new Date(t.review.reviewedAt).toLocaleString()}` : undefined}>{isTransactionAutoReviewed(t) ? 'Automatically reviewed' : isTransactionReviewed(t) ? 'Reviewed' : t.review ? 'Changed · Needs review' : 'Needs review'}</span></td>
                 <td className="whitespace-nowrap px-4 py-3 text-muted">{shortDate(t.date)}</td>
@@ -271,17 +290,17 @@ export default function Transactions() {
             ))}
           </tbody>
         </table>
-        {filtered.length > visibleCount && (
-          <div className="p-3 text-center text-xs text-faint">
-            Showing {visibleCount} of {filtered.length}. <button onClick={() => setVisibleCount((value) => value + 200)} className="font-semibold text-brand">Load 200 more</button>
-          </div>
-        )}
+      </div> : <div className="space-y-2">{visibleTransactions.map((t) => <div key={t.id} className="card p-4"><label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selectedIds.has(t.id)} onChange={() => toggleSelected(t.id)}/><span className={isTransactionReviewed(t) ? 'text-pos' : 'text-faint'}>{isTransactionAutoReviewed(t) ? 'Automatically reviewed' : isTransactionReviewed(t) ? 'Reviewed' : t.review ? 'Changed · Needs review' : 'Needs review'}</span></label><button onClick={() => selectTransaction(t)} className="w-full text-left"><div className="flex items-start justify-between gap-3"><div><div className="flex items-center gap-2"><strong>{t.symbol ?? t.type}</strong><SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></div><div className="mt-1 text-xs text-faint">{shortDate(t.date)} · {accName(t.accountId)}</div></div><span className={clsx('num text-sm font-semibold', t.amount >= 0 ? 'text-pos' : 'text-neg')}>{usd(t.amount, { sign: true })}</span></div><div className="mt-2 truncate text-xs text-muted">{t.description}</div>{isClosingSale(t) && <div className="mt-2 flex justify-between text-xs"><span className="text-faint">Realized P/L</span><span className={t.pl == null ? 'text-[#e1c887]' : t.pl >= 0 ? 'text-pos' : 'text-neg'}>{t.pl == null ? 'Needs cost basis' : usd(t.pl, { sign: true })}</span></div>}</button></div>)}</div>}
+
+      <div className="mt-3 text-center text-xs text-faint" aria-live="polite">
+        Showing {visibleTransactions.length} of {filtered.length} transactions.
+        {filtered.length > visibleCount && <button onClick={() => setVisibility({ filtered, count: visibleCount + 200 })} className="ml-2 font-semibold text-brand">Load {Math.min(200, filtered.length - visibleCount)} more</button>}
       </div>
-      <div className="space-y-2 md:hidden">{filtered.slice(0, 400).map((t) => <div key={t.id} className="card p-4"><label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selectedIds.has(t.id)} onChange={() => toggleSelected(t.id)}/><span className={isTransactionReviewed(t) ? 'text-pos' : 'text-faint'}>{isTransactionAutoReviewed(t) ? 'Automatically reviewed' : isTransactionReviewed(t) ? 'Reviewed' : t.review ? 'Changed · Needs review' : 'Needs review'}</span></label><button onClick={() => setSelectedTransaction(t)} className="w-full text-left"><div className="flex items-start justify-between gap-3"><div><div className="flex items-center gap-2"><strong>{t.symbol ?? t.type}</strong><SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></div><div className="mt-1 text-xs text-faint">{shortDate(t.date)} · {accName(t.accountId)}</div></div><span className={clsx('num text-sm font-semibold', t.amount >= 0 ? 'text-pos' : 'text-neg')}>{usd(t.amount, { sign: true })}</span></div><div className="mt-2 truncate text-xs text-muted">{t.description}</div>{isClosingSale(t) && <div className="mt-2 flex justify-between text-xs"><span className="text-faint">Realized P/L</span><span className={t.pl == null ? 'text-[#e1c887]' : t.pl >= 0 ? 'text-pos' : 'text-neg'}>{t.pl == null ? 'Needs cost basis' : usd(t.pl, { sign: true })}</span></div>}</button></div>)}</div>
+      {requestedTransaction && !drawerTransaction && <p role="status" className="mt-4 text-sm text-muted">This transaction is unavailable in the current account scope. It may belong to another account or have been archived or removed. Try choosing its account or All accounts.</p>}
 
       {(data.archivedTransactions?.length ?? 0) > 0 && <div className="card mt-4"><button onClick={() => setShowArchived((value) => !value)} className="flex w-full items-center justify-between text-sm font-semibold"><span>Archived transactions ({data.archivedTransactions!.length})</span><ChevronRight size={15} className={showArchived ? 'rotate-90' : ''}/></button>{showArchived && <div className="mt-3 divide-y divide-border-soft">{data.archivedTransactions!.map((transaction) => <div key={transaction.id} className="flex items-center gap-3 py-2 text-xs"><span className="text-faint">{transaction.date}</span><span className="min-w-0 flex-1 truncate">{transaction.description}</span><span className="num">{usd(transaction.amount)}</span><button onClick={() => restoreTransaction(transaction.id)} className="font-semibold text-brand">Restore</button></div>)}</div>}</div>}
       <AddContributionModal open={modal} onClose={() => setModal(false)} />
-      <TransactionDrawer txn={selectedTransaction} onClose={() => setSelectedTransaction(null)} />
+      <TransactionDrawer txn={drawerTransaction} onClose={() => selectTransaction(null)} />
     </div>
   )
 }

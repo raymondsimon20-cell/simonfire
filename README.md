@@ -2,6 +2,18 @@
 
 SimonFIRE is a personal portfolio, income, and allocation tracker for Schwab accounts. It combines live brokerage data, imported accounting records, saved balance history, and review tools to explain portfolio equity, income, spending, and funding.
 
+## Everyday use and responsiveness
+
+Desktop navigation groups pages into Portfolio, Activity, Plan, and Manage. On phones, Today, Positions, Transactions, and Protection stay in the bottom bar; More opens every page with a short description. Search (Ctrl/⌘K or `/`) searches the selected account’s complete history and opens the exact holding or transaction. It performs no record scan while closed or with a blank query.
+
+Today puts current balances first, offers a next step, and loads income reconciliation and statement imports when opened. Position searches reuse calculated holding metrics. Transactions mount only the active desktop/mobile layout and start with 200 records; Load more adds 200. Bulk review and CSV exports still cover all matching records, including unloaded rows. A selected account also filters Today’s account cards.
+
+Protection runs its existing deterministic calculations in a background worker. Material changes cancel older work; pending or stale results cannot prepare an order. A deferred fallback supports single-file exports and browsers without workers, although an individual engine call can still pause that fallback. The worker improves responsiveness rather than changing numerical calculations or execution gates. Pages preload on intentional hover/focus, respecting the browser’s data-saving preference.
+
+Sample-price simulation is restricted to sample data. A disconnected broker never randomizes saved live/imported prices or falsely refreshes their timestamps. Dialogs support keyboard focus containment, Escape, focus restoration, and reduced-motion preferences.
+
+Performance checks: run `npm run build && npm run check:startup` to check that Today’s startup dependency graph excludes statement-import/PDF tools. `npm run benchmark:position-search` compares repeated filter calculations on 160 synthetic holdings and 12,000 transactions; it is not a network or whole-app speed claim. Worker tests check result equivalence, cancellation and stale-request handling.
+
 ## Pages and workflows
 
 - **Today** — plan health, net equity, margin, income coverage, equity growth, transaction changes, account summaries, and funding review by account and month.

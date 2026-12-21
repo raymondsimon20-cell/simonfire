@@ -105,12 +105,15 @@ export default function Connections() {
       runLiveSync()
       return
     }
-    setSyncing(true)
-    setTimeout(() => {
-      syncAll()
-      setSyncing(false)
-      push('Sample prices refreshed', 'info')
-    }, 800)
+    if(data.source==='sample'){syncAll();push('Sample prices refreshed','info')}
+    else push('Reconnect Schwab to sync','error','Your saved portfolio has not changed. Reconnect or import a current statement.')
+  }
+
+  const refreshConnection=(id:string)=>{
+    if(syncing)return
+    if(live){void runLiveSync();return}
+    if(data.source==='sample'){syncConnection(id);push('Sample prices refreshed','info');return}
+    push('Reconnect Schwab to refresh','error','Your saved prices and freshness have not changed.')
   }
 
   const disconnectSchwab = async () => {
@@ -209,7 +212,7 @@ export default function Connections() {
                     <>
                       <div className="fixed inset-0 z-10" onClick={() => setMenu(null)} />
                       <div className="absolute right-0 z-20 mt-1 w-40 overflow-hidden rounded-lg border border-border bg-surface shadow-xl">
-                        <button className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-surface-2" onClick={() => { syncConnection(c.id); setMenu(null) }}>
+                        <button className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm hover:bg-surface-2" onClick={() => { refreshConnection(c.id); setMenu(null) }}>
                           <RefreshCw size={13} /> Sync now
                         </button>
                         <button className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-neg hover:bg-surface-2" onClick={() => { void disconnect(c.id, c.broker) }}>
@@ -248,7 +251,7 @@ export default function Connections() {
 
               <div className="mt-auto flex items-center justify-between border-t border-border-soft px-5 py-3 text-xs text-faint">
                 <span>Last synced: {relTime(c.lastSynced)}</span>
-                <button onClick={() => syncConnection(c.id)} className="hover:text-ink">
+                <button onClick={() => refreshConnection(c.id)} className="hover:text-ink">
                   <RefreshCw size={14} />
                 </button>
               </div>

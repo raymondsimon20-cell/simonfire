@@ -1,12 +1,12 @@
 import { bankFundingCandidates } from '../lib/funding-cleanup'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { EquityGrowth } from '../lib/equity-growth'
 import type { Transaction } from '../lib/types'
 import { canPairFunding, isFundingCash } from '../lib/funding-review'
 import { monthLabel, shortDate, usd } from '../lib/format'
 import { useStore } from '../lib/store'
-import { ImportModal } from './ImportModal'
+const ImportModal=lazy(()=>import('./ImportModal').then(m=>({default:m.ImportModal})))
 import { AiFundingReview } from './AiFundingReview'
 
 function FundingRecord({ txn, pool, onSelect }: { txn: Transaction; pool: Transaction[]; onSelect: (t: Transaction) => void }) {
@@ -52,10 +52,9 @@ function FundingRecords({rows,pool,onSelect}:{rows:Transaction[];pool:Transactio
   const [limit,setLimit]=useState(8)
   return <>{rows.slice(0,limit).map(t=><FundingRecord key={t.id} txn={t} pool={pool} onSelect={onSelect}/>)}{rows.length>limit&&<button onClick={()=>setLimit(limit+20)} className="mt-2 text-xs text-[#e1c887] underline">Show more records · {rows.length-limit} remaining</button>}</>
 }
-export function FundingAudit({ result: r, onSelect }: { result: EquityGrowth; onSelect: (t: Transaction) => void }) {
+function FundingAuditContent({ result: r, onSelect }: { result: EquityGrowth; onSelect: (t: Transaction) => void }) {
   const {data,confirmBankFunding}=useStore()
   const [onlyIssues, setOnlyIssues] = useState(true)
-  const [expanded, setExpanded] = useState(false)
   const [importOpen, setImportOpen] = useState(false)
   const needsReview = r.funding.filter(f => f.issues.length)
   const shown = r.funding.filter(f => !onlyIssues || f.issues.length).sort((a,b)=>a.month.localeCompare(b.month)||a.account.localeCompare(b.account))
@@ -67,8 +66,7 @@ export function FundingAudit({ result: r, onSelect }: { result: EquityGrowth; on
   const bankIds=new Set(bankCandidates.map(c=>c.id))
   const bankRows=routine.filter(t=>bankIds.has(t.id))
   const select=(t:Transaction)=>onSelect(data.transactions.find(current=>current.id===t.id)??t)
-  return <details className="mt-3 rounded-xl border border-white/[.07] p-4" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}>
-    <summary className="cursor-pointer text-sm text-[#e1c887]">Funding review · {needsReview.length ? `${needsReview.length} account-month${needsReview.length===1?' needs':'s need'} attention` : 'Totals reconciled'}</summary>
+  return <div>
     <p className="mt-3 text-xs leading-5 text-muted">Verified statement funding details take precedence over extra API activity for the same month. Your recorded equity growth stays available while any remaining funding exceptions are reviewed.</p>
     {bankCandidates.length>0&&<section aria-label="Routine bank transfer cleanup" className="mt-3 space-y-3 rounded-lg border border-[#c7a96b]/30 p-3 text-xs"><strong>{bankCandidates.length} routine bank transfers can be resolved together</strong><p className="leading-5 text-muted">These records explicitly name Schwab Bank as the source or destination. Confirming treats them as cash entering or leaving the selected brokerage portfolio. Existing internal-transfer decisions are excluded.</p><details><summary className="cursor-pointer text-[#e1c887]">Inspect bank transfers before confirming</summary><div className="mt-2 max-h-56 overflow-auto">{bankRows.map(t=><p key={t.id} className="border-t border-white/10 py-2">{shortDate(t.date)} · {data.accounts.find(a=>a.id===t.accountId)?.name} · {usd(t.amount,{sign:true})} · {t.description}</p>)}</div></details><button onClick={()=>confirmBankFunding(bankCandidates)} className="rounded-lg border border-[#c7a96b]/40 px-3 py-2 font-medium text-[#e1c887]">Confirm {bankCandidates.length} bank transfers as outside funding</button><p className="text-faint">Saves all decisions together and survives sync. Undo is available after applying.</p></section>}
     <div className="mt-3 flex flex-wrap items-center justify-between gap-3 text-xs"><label className="flex items-center gap-2 text-muted"><input type="checkbox" checked={onlyIssues} onChange={e=>setOnlyIssues(e.target.checked)} className="accent-[#c7a96b]"/>Only show months needing attention</label><div className="flex gap-3"><Link to="/transactions" className="text-[#e1c887] underline">Browse transactions</Link><button onClick={()=>setImportOpen(true)} className="text-[#e1c887] underline">Import missing records</button></div></div>
@@ -85,6 +83,12 @@ export function FundingAudit({ result: r, onSelect }: { result: EquityGrowth; on
     })}</div>
     <details className="mt-3 text-xs"><summary className="cursor-pointer text-muted">AI help for remaining exceptions</summary><AiFundingReview result={r} onImport={()=>setImportOpen(true)}/></details>
     {r.transferMatches.length>0&&<details className="mt-3 text-xs"><summary className="cursor-pointer text-muted">Matched internal transfers · {r.transferMatches.length} pairs</summary>{r.transferMatches.map(pair=><details key={pair.incoming.id} className="mt-2 rounded-lg border border-white/[.07] p-3"><summary className="cursor-pointer">{shortDate(pair.incoming.date)} · {usd(pair.incoming.amount)} · {pair.incoming.fundingReview?.kind==='internal'?'Confirmed':'Automatically matched'}</summary>{[pair.outgoing,pair.incoming].map(t=><FundingRecord key={t.id} txn={t} pool={pool} onSelect={select}/>)}</details>)}</details>}
-    {importOpen&&<ImportModal open onClose={()=>setImportOpen(false)}/>}
-  </details>
+    {importOpen&&<Suspense fallback={<p role="status" className="mt-3 text-sm text-muted">Loading statement import…</p>}><ImportModal open onClose={()=>setImportOpen(false)}/></Suspense>}
+  </div>
+}
+
+export function FundingAudit({result,onSelect}:{result:EquityGrowth;onSelect:(t:Transaction)=>void}) {
+  const [expanded,setExpanded]=useState(false)
+  const count=result.funding.filter(f=>f.issues.length).length
+  return <details className="mt-3 rounded-xl border border-white/[.07] p-4" open={expanded} onToggle={e=>setExpanded(e.currentTarget.open)}><summary className="cursor-pointer text-sm text-[#e1c887]">Funding review · {count?`${count} account-month${count===1?' needs':'s need'} attention`:'Totals reconciled'}</summary>{expanded&&<FundingAuditContent result={result} onSelect={onSelect}/>}</details>
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, ArrowUpRight, CheckCircle2, ChevronDown, CircleDollarSign, Database, Gauge, PiggyBank, Settings2, ShieldAlert, Sparkles, Target } from 'lucide-react'
 import { bucketStats } from '../lib/buckets'
@@ -8,7 +8,7 @@ import { pct, posNeg, relTime, usd } from '../lib/format'
 import { computeTwr, flowsByDate, seriesForScope, sliceFrom, coveredSeries } from '../lib/twr'
 import { statementHistory, statementTwr, flowContext } from '../lib/statement-history'
 import { incomeAndRealizedGains } from '../lib/income-performance'
-import { IncomePerformance } from './IncomePerformance'
+const IncomeDetails=lazy(()=>import('./IncomeDetails'))
 import { EquityGrowth } from './EquityGrowth'
 import { equityGrowth } from '../lib/equity-growth'
 import { brokerageDate } from '../lib/balance-snapshots'
@@ -30,6 +30,7 @@ export function PlanHealth() {
   const internalIds = useInternalTransferIds()
   const { positions, accounts, transactions, scope, lastSyncAt } = useScoped()
   const [editing, setEditing] = useState(false)
+  const [incomeOpen,setIncomeOpen] = useState(false)
   const [audit, setAudit] = useState<'income' | 'w2' | 'spending' | 'cash' | 'stress' | null>(null)
   const plan = data.incomePlan ?? DEFAULT_INCOME_PLAN
 
@@ -64,7 +65,7 @@ export function PlanHealth() {
     if (unassigned) actions.push({ tone: 'warn', title: `Assign ${unassigned} dividend payment${unassigned === 1 ? '' : 's'}`, detail: 'Missing symbols reduce the accuracy of payer-level projections.', to: '/dividends' })
     if (uncategorized) actions.push({ tone: 'warn', title: `Review ${uncategorized} uncategorized transaction${uncategorized === 1 ? '' : 's'}`, detail: 'Cash flow and return calculations depend on transaction type.', to: '/transactions' })
     if (missingPl) actions.push({ tone: 'warn', title: `Complete P/L for ${missingPl} sale${missingPl === 1 ? '' : 's'}`, detail: 'No usable purchase cost was available for these sales.', to: '/transactions' })
-    if (summary.equityPct * 100 < plan.marginEquityAlertPct) actions.push({ tone: 'danger', title: `Margin equity is below ${pct(plan.marginEquityAlertPct)}`, detail: `${pct(summary.equityPct * 100)} of gross assets are owned after margin debt.`, to: '/allocation' })
+    if (summary.equityPct * 100 < plan.marginEquityAlertPct) actions.push({ tone: 'danger', title: `Margin equity is below ${pct(plan.marginEquityAlertPct)}`, detail: `${pct(summary.equityPct * 100)} of gross assets are owned after margin debt.`, to: '/protection' })
     if (concentration * 100 > plan.concentrationAlertPct) actions.push({ tone: 'warn', title: `Review ${largest.symbol} concentration`, detail: `${pct(concentration * 100)} of gross portfolio value is in one position.`, to: '/positions' })
     // During accumulation, income coverage is progress toward independence,
     // not an immediate failure condition while wages fund purchases.
@@ -100,7 +101,7 @@ export function PlanHealth() {
     return { ok: result.ok, twrPct: result.twrPct, label, basis: 'Price history estimate' }
   }, [data.twr, dateRange, scope, transactions, recorded])
 
-  const performancePoints = useMemo(() => sliceFrom(coveredSeries(seriesForScope(data.twr, scope), transactions), dateRangeStart(dateRange, localToday())), [data.twr, scope, dateRange, transactions])
+
   const earnings = useMemo(() => incomeAndRealizedGains(transactions, dateRangeStart(dateRange, localToday()), localToday()), [transactions, dateRange])
 
   const configured = plan.annualW2Target > 0 && plan.monthlySpending > 0
@@ -116,12 +117,11 @@ export function PlanHealth() {
         <div><div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[.18em] text-[#d8bd7a]"><Target size={13}/> Your path to income independence</div><p className="mt-2 text-xs text-faint">Portfolio data synced {relTime(lastSyncAt)}</p></div>
         <button id="plan-settings" onClick={() => setEditing((value) => !value)} className="flex items-center gap-2 rounded-xl border border-[#c7a96b]/25 bg-[#c7a96b]/5 px-3.5 py-2 text-sm text-[#e1c887] hover:bg-[#c7a96b]/10"><Settings2 size={15}/> Plan assumptions <ChevronDown size={14} className={clsx('transition-transform', editing && 'rotate-180')}/></button>
       </div>
-      <EquityGrowth result={growth} sample={data.source === 'sample'}/>
       <div className="mt-5 grid grid-cols-2 overflow-hidden rounded-2xl border border-white/[.07] bg-black/15 sm:grid-cols-4 lg:grid-cols-5">
-        <SnapshotMetric label="Net portfolio equity" value={usd(model.summary.net)} source="Schwab reported"/>
-        <SnapshotMetric label="Gross portfolio value" value={usd(model.summary.gross)} source="Schwab reported"/>
+        <SnapshotMetric label="Net portfolio equity" value={usd(model.summary.net)} source={data.source==='live'?'Schwab reported':data.source==='sample'?'Sample data':'Imported balances'}/>
+        <SnapshotMetric label="Gross portfolio value" value={usd(model.summary.gross)} source={data.source==='live'?'Schwab reported':data.source==='sample'?'Sample data':'Imported balances'}/>
         <SnapshotMetric label="Today’s change" value={usd(model.summary.dayChange, { sign: true })} source="Calculated" valueClass={model.summary.dayChange >= 0 ? 'text-pos' : 'text-neg'}/>
-        <SnapshotMetric label="Margin used" value={usd(model.summary.marginUsed)} source="Schwab reported" valueClass={model.summary.marginUsed > 0 ? 'text-[#f0a94a]' : undefined}/>
+        <SnapshotMetric label="Margin used" value={usd(model.summary.marginUsed)} source={data.source==='live'?'Schwab reported':data.source==='sample'?'Sample data':'Imported balances'} valueClass={model.summary.marginUsed > 0 ? 'text-[#f0a94a]' : undefined}/>
         <SnapshotMetric
           label="Income + Realized Gains"
           value={usd(earnings.gross, { sign: true })}
@@ -132,7 +132,10 @@ export function PlanHealth() {
           className="col-span-2 border-white/[.06] sm:col-span-4 sm:border-t lg:col-span-1 lg:border-t-0"
         />
       </div>
-      <div className="mt-4 rounded-xl bg-white/[.03] p-4 text-sm">
+      <EquityGrowth result={growth} sample={data.source === 'sample'}/>
+      {model.actions[0]&&<Link to={model.actions[0].to} onClick={()=>{if(model.actions[0].to.startsWith('#'))setEditing(true)}} className="mt-4 flex items-center gap-3 rounded-xl border border-brand/20 bg-brand/5 p-3 text-sm hover:bg-brand/10"><span className={model.actions[0].tone==='danger'?'text-neg':'text-brand'}>{model.actions[0].tone==='good'?<CheckCircle2 size={18}/>:<AlertTriangle size={18}/>}</span><span className="min-w-0 flex-1"><span className="block text-[10px] font-semibold uppercase tracking-wider text-muted">Your next step</span><span className="mt-0.5 block font-medium">{model.actions[0].title}</span></span><ArrowUpRight size={16} className="shrink-0 text-brand"/></Link>}
+      <details className="mt-4 rounded-xl border border-white/[.07] p-4" open={incomeOpen} onToggle={e=>setIncomeOpen(e.currentTarget.open)}><summary className="cursor-pointer text-sm font-medium">Income breakdown & performance details <span className="num ml-2 text-muted">{usd(earnings.net,{sign:true})} net this period</span></summary>{incomeOpen&&<>
+      <div className="mt-3 rounded-xl bg-white/[.03] p-4 text-sm">
         <div className="flex flex-wrap gap-x-6 gap-y-2 text-muted">
           <span>Dividends <span className="num text-ink">{usd(earnings.dividends)}</span></span>
           <span>Interest received <span className="num text-ink">{usd(earnings.interest)}</span></span>
@@ -145,7 +148,8 @@ export function PlanHealth() {
         {earnings.estimated && <p className="mt-2 text-xs text-muted">Includes estimated realized P/L.</p>}
         {earnings.missingPl > 0 && <p className="mt-2 text-xs text-[#f0a94a]">Partial result: {earnings.missingPl} closing sale(s) lack realized P/L. <Link to="/transactions" className="underline">Review transactions</Link>.</p>}
       </div>
-      <IncomePerformance points={performancePoints} transactions={transactions} sample={data.source === 'sample'} recorded={recorded} fromMonth={dateRangeStart(dateRange, localToday()).slice(0, 7)} allTransactions={data.transactions} />
+      <Suspense fallback={<p role="status" className="py-5 text-sm text-muted">Loading income details…</p>}><IncomeDetails/></Suspense>
+      </>}</details>
       <p className="mt-5 text-sm text-muted">Income independence progress · {headline}</p>
       <p className="mt-2 text-xs leading-5 text-muted">Accumulation plan: invest W-2 income while funding bills through margin. Track net equity and debt relative to assets as you build toward income independence over 5–10 years. Spending coverage measures progress toward that goal; it is not a requirement for the accumulation phase. Historical equity growth requires recorded balances.</p>
       {editing && <PlanInputs plan={plan} observedSpending={model.observedSpending} onChange={setIncomePlan}/>}
@@ -158,10 +162,10 @@ export function PlanHealth() {
       </div>
       {audit && <MetricAudit kind={audit} plan={plan} model={model} accounts={accounts} transactions={transactions} exclusions={data.spendingExclusions ?? []}/>}
     </div>
-    <div className="grid border-t border-white/[.06] lg:grid-cols-[1.15fr_.85fr]">
+    <details className="border-t border-white/[.06]"><summary className="cursor-pointer px-5 py-4 text-sm font-medium text-muted sm:px-7">All next steps & data sources</summary><div className="grid lg:grid-cols-[1.15fr_.85fr]">
       <div className="p-5 sm:p-7 lg:border-r lg:border-white/[.06]"><div className="flex items-center justify-between"><h2 className="font-semibold">What needs attention</h2><span className="text-xs text-faint">Highest priority first</span></div><div className="mt-3 space-y-2">{model.actions.map((action) => <Link key={action.title} to={action.to} onClick={() => action.to.startsWith('#') && setEditing(true)} className="group flex items-start gap-3 rounded-xl border border-white/[.06] bg-black/10 p-3 hover:bg-white/[.035]">{action.tone === 'good' ? <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-pos"/> : <AlertTriangle size={17} className={clsx('mt-0.5 shrink-0', action.tone === 'danger' ? 'text-neg' : 'text-[#e1c887]')}/>}<span className="min-w-0 flex-1"><span className="block text-sm font-medium">{action.title}</span><span className="mt-0.5 block text-xs text-faint">{action.detail}</span></span><ArrowUpRight size={14} className="mt-0.5 shrink-0 text-faint group-hover:text-brand"/></Link>)}</div></div>
       <div className="p-5 sm:p-7"><div className="flex items-center gap-2"><Database size={16} className="text-[#5aa2ff]"/><h2 className="font-semibold">Can I trust this view?</h2></div><div className="mt-4 space-y-3 text-xs"><TrustRow label="Portfolio value and cash" value={data.source === 'live' ? 'Schwab reported' : data.source === 'imported' ? 'CSV imported' : 'Sample data'} good={data.source === 'live'}/><TrustRow label="Annual dividend run rate" value={`${pct(model.dividends.forwardCoverage * 100)} Schwab coverage`} good={model.dividends.forwardCoverage >= .8}/><TrustRow label="Unassigned dividends" value={String(model.unassigned)} good={!model.unassigned}/><TrustRow label="Uncategorized transactions" value={String(model.uncategorized)} good={!model.uncategorized}/><TrustRow label="Sales missing cost basis" value={String(model.missingPl)} good={!model.missingPl}/></div><div className="mt-5 rounded-xl border border-white/[.06] bg-black/10 p-3 text-xs leading-5 text-faint">Reported values come directly from the connected source. Calculated values combine reported records. Estimated values depend on the assumptions above and may differ from taxes or future distributions.</div></div>
-    </div>
+    </div></details>
   </section>
 }
 

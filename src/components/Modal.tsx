@@ -2,6 +2,10 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
+const openDialogs:HTMLDivElement[]=[]
+let previousOverflow=''
+const focusableSelector='button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
 export function Modal({
   open,
   onClose,
@@ -23,12 +27,35 @@ export function Modal({
   const onCloseRef = useRef(onClose)
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
   useEffect(() => {
-    if (!open) return
-    const previous = document.activeElement as HTMLElement | null
-    window.setTimeout(() => dialogRef.current?.focus(), 0)
-    const h = (e: KeyboardEvent) => e.key === 'Escape' && onCloseRef.current()
-    window.addEventListener('keydown', h)
-    return () => { window.removeEventListener('keydown', h); previous?.focus() }
+    if (!open || !dialogRef.current) return
+    const dialog=dialogRef.current
+    const previous=document.activeElement as HTMLElement|null
+    if(!openDialogs.length){previousOverflow=document.body.style.overflow;document.body.style.overflow='hidden'}
+    openDialogs.push(dialog)
+    const isTop=()=>openDialogs.at(-1)===dialog
+    const controls=()=>Array.from(dialog.querySelectorAll<HTMLElement>(focusableSelector)).filter(el=>el.tabIndex>=0&&el.getClientRects().length>0&&!el.closest('[inert]'))
+    const focusFirst=()=>{const input=controls().find(el=>el.matches('input,textarea,select'));(input??controls()[0]??dialog).focus()}
+    const timer=window.setTimeout(()=>{if(isTop()&&!dialog.contains(document.activeElement))focusFirst()},0)
+    const key=(event:KeyboardEvent)=>{
+      if(!isTop())return
+      if(event.key==='Escape'){event.preventDefault();event.stopPropagation();onCloseRef.current();return}
+      if(event.key!=='Tab')return
+      const items=controls(),first=items[0],last=items.at(-1),active=document.activeElement
+      if(!first){event.preventDefault();dialog.focus();return}
+      if(event.shiftKey&&(active===first||!dialog.contains(active)||active===dialog)){event.preventDefault();last!.focus()}
+      else if(!event.shiftKey&&(active===last||!dialog.contains(active)||active===dialog)){event.preventDefault();first.focus()}
+    }
+    const containFocus=(event:FocusEvent)=>{if(isTop()&&event.target instanceof Node&&!dialog.contains(event.target))focusFirst()}
+    document.addEventListener('keydown',key)
+    document.addEventListener('focusin',containFocus)
+    return ()=>{
+      window.clearTimeout(timer)
+      document.removeEventListener('keydown',key);document.removeEventListener('focusin',containFocus)
+      const wasTop=isTop(),index=openDialogs.indexOf(dialog)
+      if(index>=0)openDialogs.splice(index,1)
+      if(!openDialogs.length)document.body.style.overflow=previousOverflow
+      if(wasTop){const top=openDialogs.at(-1);if(previous?.isConnected&&(!top||top.contains(previous)))previous.focus();else top?.focus()}
+    }
   }, [open])
 
   if (!open) return null

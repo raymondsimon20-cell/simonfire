@@ -1,5 +1,6 @@
 import { positionSources } from '../lib/position-sources'
 import { useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { Download, Search, DollarSign, Layers, TrendingUp, Trophy, ArrowUpDown, AlertTriangle } from 'lucide-react'
 import { useScoped, useStore } from '../lib/store'
 import { positionMetrics, investmentReturn } from '../lib/calc'
@@ -30,24 +31,42 @@ type SortKey =
 export default function Positions() {
   const { data } = useStore()
   const { positions, accounts, transactions } = useScoped()
-  const [query, setQuery] = useState('')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestedHolding = searchParams.get('holding')
+  const requestedQuery = searchParams.get('q')
+  const [query, setQuery] = useState(requestedQuery ?? '')
+  const [previousQuery, setPreviousQuery] = useState(requestedQuery)
+  if (previousQuery !== requestedQuery) {
+    setPreviousQuery(requestedQuery)
+    if (requestedQuery != null) setQuery(requestedQuery)
+  }
   const [bucket, setBucket] = useState<'all' | Bucket>('all')
   const [sort, setSort] = useState<SortKey>('value')
   const [dir, setDir] = useState<'asc' | 'desc'>('desc')
   const [selected, setSelected] = useState<Position | null>(null)
   const [compact, setCompact] = useState(false)
   const { push } = useToast()
-  const sources = positionSources(accounts, positions, data.csvPositionAuthority ?? [], data.historicalBalances ?? [])
+  const sources = useMemo(() => positionSources(accounts, positions, data.csvPositionAuthority ?? [], data.historicalBalances ?? []), [accounts, positions, data.csvPositionAuthority, data.historicalBalances])
+  const drawerPosition = positions.find((p) => p.id === (requestedHolding ?? selected?.id)) ?? null
+  const selectPosition = (position: Position | null) => {
+    setSelected(position)
+    if (requestedHolding != null) setSearchParams((params) => { const next = new URLSearchParams(params); next.delete('holding'); return next }, { replace: true })
+  }
 
   const accName = (id: string) => accounts.find((a) => a.id === id)?.name ?? ''
 
-  const rows = useMemo(() => {
+  const enriched = useMemo(() => {
     const r = positions.map((p) => ({ p, m: positionMetrics(p, transactions) }))
     const total = r.reduce((s, x) => s + x.m.value, 0)
-    const withWeight = r.map((x) => ({ ...x, weight: total ? x.m.value / total : 0 }))
+    return { withWeight: r.map((x) => ({ ...x, weight: total ? x.m.value / total : 0 })), total }
+  }, [positions, transactions])
+
+  const rows = useMemo(() => {
+    const { withWeight, total } = enriched
+    const normalizedQuery = query.trim().toLowerCase()
     const filtered = withWeight.filter((x) => {
       if (bucket !== 'all' && bucketOf(x.p) !== bucket) return false
-      return !query || x.p.symbol.toLowerCase().includes(query.toLowerCase()) || x.p.name.toLowerCase().includes(query.toLowerCase())
+      return !normalizedQuery || x.p.symbol.toLowerCase().includes(normalizedQuery) || x.p.name.toLowerCase().includes(normalizedQuery)
     })
     const val = (x: (typeof withWeight)[number]) => {
       switch (sort) {
@@ -83,7 +102,7 @@ export default function Positions() {
       return dir === 'asc' ? (av as number) - (bv as number) : (bv as number) - (av as number)
     })
     return { filtered, total }
-  }, [positions, transactions, query, bucket, sort, dir])
+  }, [enriched, query, bucket, sort, dir])
 
   const totals = useMemo(() => {
     const m = positions.map((position) => positionMetrics(position))
@@ -253,7 +272,7 @@ export default function Positions() {
             {rows.filtered.map(({ p, m, weight }) => (
               <tr
                 key={p.id}
-                onClick={() => setSelected(p)}
+                onClick={() => selectPosition(p)}
                 className={clsx('cursor-pointer border-b border-border-soft hover:bg-surface-2/40', compact && '[&>td]:py-1.5')}
               >
                 <td className="px-4 py-3"><HoldingCell p={p} /></td>
@@ -273,9 +292,10 @@ export default function Positions() {
           </tbody>
         </table>
       </div>
-      <div className="mt-4 space-y-2 md:hidden">{rows.filtered.map(({ p, m, weight }) => <button key={p.id} onClick={() => setSelected(p)} className="card w-full p-4 text-left"><div className="flex items-start justify-between gap-3"><div><HoldingCell p={p}/><div className="mt-1 text-xs text-faint">{accName(p.accountId)} · {num(displayShares(p))} shares</div></div><div className="text-right"><div className="num font-semibold">{usd(m.value)}</div><div className="text-xs text-faint">{pct(weight * 100)} of portfolio</div></div></div><div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-soft pt-3 text-xs"><div><span className="text-faint">Price </span><SourceBadge source="api"/><div className="num mt-1">{usd(displayPrice(p))}</div></div><div className="text-right"><span className="text-faint">Total gain </span><SourceBadge source={p.dataSource === 'csv' ? 'csv' : 'api'}/><div className={clsx('num mt-1', posNeg(m.totalGain))}>{usd(m.totalGain, { sign: true })}</div></div></div></button>)}</div>
+      <div className="mt-4 space-y-2 md:hidden">{rows.filtered.map(({ p, m, weight }) => <button key={p.id} onClick={() => selectPosition(p)} className="card w-full p-4 text-left"><div className="flex items-start justify-between gap-3"><div><HoldingCell p={p}/><div className="mt-1 text-xs text-faint">{accName(p.accountId)} · {num(displayShares(p))} shares</div></div><div className="text-right"><div className="num font-semibold">{usd(m.value)}</div><div className="text-xs text-faint">{pct(weight * 100)} of portfolio</div></div></div><div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-soft pt-3 text-xs"><div><span className="text-faint">Price </span><SourceBadge source="api"/><div className="num mt-1">{usd(displayPrice(p))}</div></div><div className="text-right"><span className="text-faint">Total gain </span><SourceBadge source={p.dataSource === 'csv' ? 'csv' : 'api'}/><div className={clsx('num mt-1', posNeg(m.totalGain))}>{usd(m.totalGain, { sign: true })}</div></div></div></button>)}</div>
 
-      <PositionDrawer position={selected} onClose={() => setSelected(null)} />
+      {requestedHolding && !drawerPosition && <p role="status" className="mt-4 text-sm text-muted">This holding is unavailable in the current account scope. It may belong to another account or have been removed. Try choosing its account or All accounts.</p>}
+      <PositionDrawer position={drawerPosition} onClose={() => selectPosition(null)} />
     </div>
   )
 }

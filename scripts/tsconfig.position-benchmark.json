@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.protection.test.json","compilerOptions":{"outDir":"/tmp/simonfire-position-benchmark"},"include":["benchmark-position-search.ts"]}

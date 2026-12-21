@@ -36,7 +36,14 @@
     "test:chunk-recovery": "tsc -p scripts/tsconfig.chunk-recovery.test.json && node /tmp/simonfire-chunk-recovery-tests/scripts/test-chunk-recovery.js",
     "test:schwab-history": "tsc -p scripts/tsconfig.schwab-history.test.json && NODE_PATH=./node_modules node /tmp/simonfire-schwab-history-tests/scripts/test-schwab-history.js",
     "test:margin-survival": "tsc -p scripts/tsconfig.margin-survival.test.json && node /tmp/simonfire-survival-tests/scripts/test-margin-survival.js",
-    "test:schwab-options": "tsc -p scripts/tsconfig.schwab-options.test.json && NODE_PATH=./node_modules node /tmp/simonfire-schwab-options-tests/scripts/test-schwab-options.js"
+    "test:schwab-options": "tsc -p scripts/tsconfig.schwab-options.test.json && NODE_PATH=./node_modules node /tmp/simonfire-schwab-options-tests/scripts/test-schwab-options.js",
+    "test:navigation": "tsc -p scripts/tsconfig.navigation.test.json && node /tmp/simonfire-navigation-tests/scripts/test-navigation.js",
+    "test:app-search": "tsc -p scripts/tsconfig.app-search.test.json && node /tmp/simonfire-app-search-tests/scripts/test-app-search.js",
+    "test:sample-refresh": "tsc -p scripts/tsconfig.sample-refresh.test.json && node /tmp/simonfire-sample-refresh-tests/scripts/test-sample-refresh.js",
+    "check:startup": "node scripts/check-startup.mjs",
+    "test:protection-worker": "tsc -p scripts/tsconfig.protection-worker.test.json && node /tmp/simonfire-protection-worker-tests/scripts/test-protection-worker.js",
+    "test:protection-analysis": "node --experimental-strip-types scripts/test-protection-analysis.ts",
+    "benchmark:position-search": "tsc -p scripts/tsconfig.position-benchmark.json && node /tmp/simonfire-position-benchmark/scripts/benchmark-position-search.js"
   },
   "dependencies": {
     "@netlify/blobs": "^11.0.1",

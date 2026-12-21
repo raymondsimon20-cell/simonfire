@@ -1,3 +1,4 @@
+import { refreshSamplePrices } from './sample-refresh'
 import { saveBankFundingBatch, type BankFundingCandidate } from './funding-cleanup'
 import { applyStatementCostBasis, restoreStatementBasis } from './statement-holdings'
 import { planAccountImport } from './account-import'
@@ -12,7 +13,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import type { Account, AppData, Connection, HedgeRoll, HistoricalBalance, StatementTransactions, IncomePlan, Insights, Position, TagRule, Transaction, TwrSeries } from './types'
+import type { Account, AppData, HedgeRoll, HistoricalBalance, StatementTransactions, IncomePlan, Insights, Position, TagRule, Transaction, TwrSeries } from './types'
 import { buildSeed } from './seed'
 import { DEFAULT_KEEP } from './plan'
 import { classifySchwabTransaction, normalizeTransactionPattern, transactionPatternMatches, isPayrollDeposit } from './transaction-classification'
@@ -585,42 +586,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [mutate],
   )
 
-  const jitterPrices = (d: AppData) => {
-    for (const p of d.positions) {
-      p.prevClose = p.lastPrice
-      p.lastPrice = +(p.lastPrice * (1 + (Math.random() - 0.5) * 0.02)).toFixed(2)
-    }
-  }
-
   const syncAll: StoreCtx['syncAll'] = useCallback(() => {
-    mutate((d) => {
-      const now = new Date().toISOString()
-      jitterPrices(d)
-      d.lastSyncAt = now
-      d.connections.forEach((c: Connection) => {
-        c.lastSynced = now
-        c.events.unshift({ at: now, kind: 'sync', message: 'Manual sync completed' })
-      })
-      return d
-    })
+    mutate(d=>{refreshSamplePrices(d,new Date().toISOString());return d})
   }, [mutate])
 
-  const syncConnection: StoreCtx['syncConnection'] = useCallback(
-    (id) => {
-      mutate((d) => {
-        const now = new Date().toISOString()
-        jitterPrices(d)
-        const c = d.connections.find((x) => x.id === id)
-        if (c) {
-          c.lastSynced = now
-          c.events.unshift({ at: now, kind: 'refresh', message: 'Connection refreshed' })
-        }
-        d.lastSyncAt = now
-        return d
-      })
-    },
-    [mutate],
-  )
+  const syncConnection: StoreCtx['syncConnection'] = useCallback(id=>{
+    mutate(d=>{refreshSamplePrices(d,new Date().toISOString(),Math.random,id);return d})
+  },[mutate])
 
   const addConnection: StoreCtx['addConnection'] = useCallback(
     (broker) => {
@@ -1103,15 +1075,20 @@ export function useInternalTransferIds(): ReadonlySet<string> {
 
 export function useScoped() {
   const { data, scope } = useStore()
-  return useMemo(() => {
-    const inScope = (accountId: string) => scope === 'all' || accountId === scope
-    return {
-      accounts: data.accounts,
-      positions: data.positions.filter((p) => inScope(p.accountId)),
-      transactions: data.transactions.filter((t) => inScope(t.accountId)),
-      connections: data.connections,
-      lastSyncAt: data.lastSyncAt,
-      scope,
-    }
-  }, [data, scope])
+  const positions = useMemo(
+    () => scope === 'all' ? data.positions : data.positions.filter((p) => p.accountId === scope),
+    [data.positions, scope],
+  )
+  const transactions = useMemo(
+    () => scope === 'all' ? data.transactions : data.transactions.filter((t) => t.accountId === scope),
+    [data.transactions, scope],
+  )
+  return useMemo(() => ({
+    accounts: data.accounts,
+    positions,
+    transactions,
+    connections: data.connections,
+    lastSyncAt: data.lastSyncAt,
+    scope,
+  }), [data.accounts, positions, transactions, data.connections, data.lastSyncAt, scope])
 }

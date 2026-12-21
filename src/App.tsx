@@ -3,23 +3,24 @@ import { createBrowserRouter, createHashRouter, RouterProvider } from 'react-rou
 import Layout from './components/Layout'
 import { PageSkeleton } from './components/Toast'
 import NotFound from './pages/NotFound'
+import {pageLoaders} from './lib/page-loaders'
 
-const Dashboard = lazy(() => import('./pages/Dashboard'))
-const Positions = lazy(() => import('./pages/Positions'))
-const Transactions = lazy(() => import('./pages/Transactions'))
-const CashFlow = lazy(() => import('./pages/CashFlow'))
-const Dividends = lazy(() => import('./pages/Dividends'))
-const MonthClose = lazy(() => import('./pages/MonthClose'))
-const Ledger = lazy(() => import('./pages/Ledger'))
-const Connections = lazy(() => import('./pages/Connections'))
-const AccountDetail = lazy(() => import('./pages/AccountDetail'))
-const FireModel = lazy(() => import('./pages/FireModel'))
-const Allocation = lazy(() => import('./pages/Allocation'))
-const Protection = lazy(() => import('./pages/Protection'))
-const HistoricalValue = lazy(() => import('./pages/HistoricalValue'))
-const Reports = lazy(() => import('./pages/Reports'))
-const DataQuality = lazy(() => import('./pages/DataQuality'))
-const Preferences = lazy(() => import('./pages/Preferences'))
+const Dashboard = lazy(pageLoaders['/'])
+const Positions = lazy(pageLoaders['/positions'])
+const Transactions = lazy(pageLoaders['/transactions'])
+const CashFlow = lazy(pageLoaders['/cash-flow'])
+const Dividends = lazy(pageLoaders['/dividends'])
+const MonthClose = lazy(pageLoaders['/month-close'])
+const Ledger = lazy(pageLoaders['/ledger'])
+const Connections = lazy(pageLoaders['/connections'])
+const AccountDetail = lazy(pageLoaders['/account'])
+const FireModel = lazy(pageLoaders['/fire-model'])
+const Allocation = lazy(pageLoaders['/allocation'])
+const Protection = lazy(pageLoaders['/protection'])
+const HistoricalValue = lazy(pageLoaders['/history'])
+const Reports = lazy(pageLoaders['/reports'])
+const DataQuality = lazy(pageLoaders['/data-quality'])
+const Preferences = lazy(pageLoaders['/preferences'])
 const page = (node: ReactNode) => <Suspense fallback={<PageSkeleton />}>{node}</Suspense>
 const makeRouter = import.meta.env.VITE_SINGLEFILE ? createHashRouter : createBrowserRouter
 const router = makeRouter([{ path: '/', element: <Layout />, errorElement: <NotFound />, children: [

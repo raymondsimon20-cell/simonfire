@@ -7,10 +7,11 @@ import { parseCsv } from '../lib/import'
 import { portfolioSummary } from '../lib/calc'
 import { isActiveProtectivePut } from '../lib/hedge'
 import { brokerageDate } from '../lib/balance-snapshots'
-import { riskKey, rankPortfolioProtection, type HoldingRisk, type ProtectionInput, protectionAiEvidence, type ProtectionAiEvidence, buildProtectionOrderDraft, type ProtectionOrderDraft, protectionTradeQuotes, protectionChoice } from '../lib/portfolio-protection'
+import { riskKey, type HoldingRisk, type ProtectionInput, protectionAiEvidence, type ProtectionAiEvidence, type ProtectionOrderDraft, protectionTradeQuotes } from '../lib/portfolio-protection'
 import { usd, pct, shortDate } from '../lib/format'
 import { Button } from './ui'
 import { downloadCsv } from '../lib/csv'
+import { protectionFreshnessKey, useProtectionAnalysis } from '../lib/use-protection-analysis'
 import { MarginSurvivalDashboard } from './MarginSurvivalDashboard'
 import { DEFAULT_SURVIVAL, type SurvivalSettings, type SurvivalBroker } from '../lib/margin-survival'
 
@@ -73,7 +74,6 @@ export function PortfolioProtection({ positions, accounts, onReviewEvidence, onP
   const [evidenceOpen, setEvidenceOpen] = useState(false)
   const [settingsOpen,setSettingsOpen] = useState(false)
   const [clock, setClock] = useState(() => Date.now())
-  useEffect(() => { const timer = window.setInterval(() => setClock(() => Date.now()), 30000); return () => window.clearInterval(timer) }, [])
   const summary = portfolioSummary(rows, accounts, analysisAccount, [])
   const savedAccount = analysisAccount === 'all' ? accounts.length === 1 ? accounts[0] : undefined : accounts.find((a) => a.id === analysisAccount)
   const balance = currentBrokerData?.accountId === savedAccount?.id ? currentBrokerData : null
@@ -91,21 +91,37 @@ export function PortfolioProtection({ positions, accounts, onReviewEvidence, onP
   const quotes = useMemo(() => (chain?.contracts ?? []) as PutQuote[], [chain?.contracts])
   const today = brokerageDate()
   const choiceKey=JSON.stringify([context,manualSymbol,manualContracts,selected,gross,debt,chain?.fetchedAt,survivalSettings,closePositionId,risks,ratePct,feePerContract,budget,maxContracts,horizonDays])
-  const input: ProtectionInput = useMemo(() => ({ accountCount: analysisAccount === 'all' ? Math.max(accounts.length, new Set(rows.map((p)=>p.accountId)).size) : 1, positions: rows, risks, gross, debt, qqqPrice, today, horizonDays, ratePct, feePerContract, budget, maxContracts, quotes, closePositionId, riskAcknowledged:acknowledgedChoice===choiceKey,limitOverride:overrideChoice===choiceKey,survivalSettings, broker:balance?.broker, quoteFetchedAt: chain?.fetchedAt, delayed: chain?.delayed, now: clock }), [analysisAccount, accounts.length, rows, risks, gross, debt, qqqPrice, today, horizonDays, ratePct, feePerContract, budget, maxContracts, quotes, closePositionId, chain?.fetchedAt, chain?.delayed, clock, survivalSettings, balance?.broker,acknowledgedChoice,overrideChoice,choiceKey])
-  const ranking = useMemo(() => rankPortfolioProtection(input), [input])
-  const modelCandidate = ranking.candidates.find((c) => `${c.quote.symbol}|${c.contracts}` === selected) ?? ranking.recommendation ?? ranking.candidates[0]
-  const manualQuotes = useMemo(()=>protectionTradeQuotes(input),[input])
-  const manualQuote = manualQuotes.find(q=>q.symbol===manualSymbol) ?? manualQuotes.find(q=>q.symbol===modelCandidate?.quote.symbol) ?? manualQuotes[0]
-  const manualSelection = useMemo(()=>manualQuote ? {symbol:manualQuote.symbol,contracts:manualContracts} : undefined,[manualQuote,manualContracts])
-  const manualCandidate=useMemo(()=>orderMode==='on-demand'&&manualSelection?protectionChoice(input,manualSelection):null,[input,manualSelection,orderMode])
-  const selectedCandidate = orderMode==='on-demand' ? manualCandidate : modelCandidate
-  const hold = ranking.hold
+  const timestamps = useMemo(() => [Date.parse(balance?.fetchedAt ?? ''), Date.parse(chain?.fetchedAt ?? ''), ...quotes.map(q=>q.quoteTime)], [balance?.fetchedAt,chain?.fetchedAt,quotes])
+  // Wake at freshness transitions rather than waiting up to 30 seconds to block a draft.
+  useEffect(() => {
+    const now = Date.now()
+    const boundaries = timestamps.flatMap(time=>time==null||!Number.isFinite(time)?[]:[time-60000,time,time+300001]).filter(time=>time>now)
+    const next = Math.min(now+30000,...boundaries)
+    const timer = window.setTimeout(()=>setClock(Date.now()),Math.max(1,next-now))
+    return ()=>window.clearTimeout(timer)
+  }, [timestamps,clock])
+  const freshnessKey = protectionFreshnessKey(clock,timestamps)
+  // Clock ticks within a freshness interval reuse the same numerical analysis.
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- freshnessKey covers every engine time gate
+  const input: ProtectionInput = useMemo(() => ({ accountCount: analysisAccount === 'all' ? Math.max(accounts.length, new Set(rows.map((p)=>p.accountId)).size) : 1, positions: rows, risks, gross, debt, qqqPrice, today, horizonDays, ratePct, feePerContract, budget, maxContracts, quotes, closePositionId, riskAcknowledged:acknowledgedChoice===choiceKey,limitOverride:overrideChoice===choiceKey,survivalSettings, broker:balance?.broker, quoteFetchedAt: chain?.fetchedAt, delayed: chain?.delayed, now: clock }), [analysisAccount, accounts.length, rows, risks, gross, debt, qqqPrice, today, horizonDays, ratePct, feePerContract, budget, maxContracts, quotes, closePositionId, chain?.fetchedAt, chain?.delayed, freshnessKey, survivalSettings, balance?.broker,acknowledgedChoice,overrideChoice,choiceKey])
   const balancesConfirmed = (!snapshot || confirmed) && !balanceUnknown && !needsBrokerRefresh
-  const ready = ranking.ready && balancesConfirmed
-  useEffect(() => { onReviewEvidence?.(protectionAiEvidence(input, balancesConfirmed,orderMode==='on-demand'?manualSelection:undefined,ranking,manualCandidate)) }, [input, balancesConfirmed, onReviewEvidence,orderMode,manualSelection,ranking,manualCandidate])
+  const analysis = useProtectionAnalysis({input,selected,manualSymbol,manualContracts,orderMode,accountId:savedAccount?.id??'',balancesConfirmed,balanceFetchedAt:balance?.fetchedAt,snapshot:!!snapshot})
+  const ranking = analysis.result?.ranking
+  const modelCandidate = ranking?.candidates.find((c) => `${c.quote.symbol}|${c.contracts}` === selected) ?? ranking?.recommendation ?? ranking?.candidates[0]
+  const manualQuotes = useMemo(()=>protectionTradeQuotes(input),[input])
+  const manualSelection = analysis.result?.manualSelection
+  const manualQuote = manualQuotes.find(q=>q.symbol===manualSelection?.symbol) ?? manualQuotes.find(q=>q.symbol===manualSymbol) ?? manualQuotes[0]
+  const manualCandidate = analysis.result?.manualCandidate
+  const selectedCandidate = orderMode==='on-demand' ? manualCandidate : modelCandidate
+  const hold = ranking?.hold ?? []
+  const ready = !!ranking?.ready && balancesConfirmed
+  useEffect(() => {
+    if (!ranking || (orderMode==='on-demand' && !manualCandidate)) { onReviewEvidence?.(null); return }
+    onReviewEvidence?.(protectionAiEvidence({...input,now:Date.now()}, balancesConfirmed,orderMode==='on-demand'?manualSelection:undefined,ranking,manualCandidate))
+  }, [input, clock, balancesConfirmed, onReviewEvidence,orderMode,manualSelection,ranking,manualCandidate])
   useEffect(() => () => { onReviewEvidence?.(null) }, [onReviewEvidence])
   const issueGroups = new Map<string, string[]>()
-  const issues = [...ranking.missing, ...(needsBrokerRefresh ? ['Refresh Schwab balances for the selected account before preparing an order'] : []), ...(snapshot && !confirmed ? ['Snapshot cash and margin debt need confirmation'] : []), ...(balanceUnknown ? [inventoryChanged?'Schwab holdings changed. Sync your portfolio, then refresh this comparison.':'Schwab did not provide cash or debt for the selected account; balances remain unknown'] : [])]
+  const issues = [...(ranking?.missing??[]), ...(needsBrokerRefresh ? ['Refresh Schwab balances for the selected account before preparing an order'] : []), ...(snapshot && !confirmed ? ['Snapshot cash and margin debt need confirmation'] : []), ...(balanceUnknown ? [inventoryChanged?'Schwab holdings changed. Sync your portfolio, then refresh this comparison.':'Schwab did not provide cash or debt for the selected account; balances remain unknown'] : [])]
   for (const issue of issues) {
     const category = /maintenance/i.test(issue) ? 'Broker maintenance requirements' : /beta|correlation/i.test(issue) ? 'Price-history evidence' : /leverage/i.test(issue) ? 'Leverage context' : /quote|bid|multiplier/i.test(issue) ? 'Option quotes and contracts' : /account|balance|cash|debt|snapshot/i.test(issue) ? 'Accounts and balances' : 'Unsupported exposure'
     issueGroups.set(category, [...(issueGroups.get(category) ?? []), issue])
@@ -182,6 +198,7 @@ export function PortfolioProtection({ positions, accounts, onReviewEvidence, onP
       })
       if (!snapshot && savedAccount) {
         const account = matchSchwabAccount(savedAccount.id, accounts, fetched)
+        setClock(Date.now())
         setSchwabBalance({accountId:savedAccount.id,sourceKey:savedContext,fetchedAt:data.fetchedAt,positions:account?.positions,broker:{maintenanceRequirement:account?.maintenanceRequirement,maintenanceExcess:account?.maintenanceExcess,marginEquity:account?.equity,initialMargin:account?.initialMarginRequirement,sma:account?.sma,buyingPower:account?.buyingPower,withdrawable:account?.cashAvailableForWithdrawal,optionMaintenanceVerified:!!account?.positions.some(p=>/P\d{8}$/.test(symbolKey(p.symbol)))&&account.positions.filter(p=>/P\d{8}$/.test(symbolKey(p.symbol))).every(p=>['FULLY_FUNDED','FULL_VALUE','full-value'].includes(p.optionMarginTreatment??'')&&p.maintenanceRequirement!=null&&Math.abs(p.maintenanceRequirement-p.shares*p.lastPrice)<.01)},cash:typeof account?.cash==='number' && Number.isFinite(account.cash)?account.cash:null,debt:typeof account?.debt==='number' && Number.isFinite(account.debt) && account.debt>=0?account.debt:null})
         setDebt(null)
       }
@@ -215,24 +232,30 @@ export function PortfolioProtection({ positions, accounts, onReviewEvidence, onP
     const quoteStatus = await loadQuotes()
     if(currentContext.current === started) setMessage([dataStatus,quoteStatus].filter(Boolean).join(' '))
   }
-  const draft = selectedCandidate && !snapshot ? buildProtectionOrderDraft(input,{symbol:selectedCandidate.quote.symbol,contracts:selectedCandidate.contracts},savedAccount?.id ?? '',balancesConfirmed,orderMode) : null
-  const prepareOrder = (choice: {quote:{symbol:string};contracts:number} | null | undefined = selectedCandidate, mode: 'model'|'on-demand' = orderMode) => {
-    // Recheck time at the click; the display timer is not a placement gate.
-    const currentBalanceAge=Date.now()-Date.parse(balance?.fetchedAt??'')
-    const current = choice && !snapshot && Number.isFinite(currentBalanceAge) && currentBalanceAge>=-60000 && currentBalanceAge<=5*60000 ? buildProtectionOrderDraft({...input,now:Date.now()},{symbol:choice.quote.symbol,contracts:choice.contracts},savedAccount?.id ?? '',balancesConfirmed,mode) : null
-    if(current && onPrepareOrder) onPrepareOrder(current)
-    else {setActionError('This choice is not ready for an order review. Check missing broker evidence, fresh balances/quotes, and acknowledge any displayed risk or budget exception.');setMessage('Resolve the review checks below before preparing an order.')}
+  const draft = analysis.result?.draft
+  const prepareOrder = async (choice: {quote:{symbol:string};contracts:number} | null | undefined = selectedCandidate, mode: 'model'|'on-demand' = orderMode) => {
+    if (!choice || analysis.pending || analysis.drafting || !ranking) return
+    try {
+      // All original engine gates execute off-thread with a fresh click-time clock.
+      const current = await analysis.prepareDraft({symbol:choice.quote.symbol,contracts:choice.contracts},mode)
+      if (current === undefined) return // Superseded input or unmounted review.
+      const currentBalanceAge=Date.now()-Date.parse(balance?.fetchedAt??'')
+      // Recheck after the asynchronous calculation, too: it may cross an expiry boundary.
+      const now=Date.now(), chainAge=now-Date.parse(chain?.fetchedAt??''), quoteAge=now-(quotes.find(q=>q.symbol===choice.quote.symbol)?.quoteTime??NaN)
+      if(current && onPrepareOrder && Number.isFinite(currentBalanceAge) && currentBalanceAge>=-60000 && currentBalanceAge<=300000 && Number.isFinite(chainAge) && chainAge>=0 && chainAge<=300000 && Number.isFinite(quoteAge) && quoteAge>=0 && quoteAge<=300000 && brokerageDate()===input.today) onPrepareOrder(current)
+      else {setActionError('This choice is not ready for an order review. Check missing broker evidence, fresh balances/quotes, and acknowledge any displayed risk or budget exception.');setMessage('Resolve the review checks below before preparing an order.')}
+    } catch (error) { setActionError(error instanceof Error ? error.message : 'Could not prepare this review.') }
   }
   const exportReview = () => downloadCsv('portfolio-protection-review.csv', [
     ['Scenario','Proxy decline %','Gross assets','Debt with financing','Net equity','Equity %','50% target gap','Maintenance gap (unknown if blank)','Premium','Close credit','Fees','Financing'],
     ...[['HOLD', hold], ...(selectedCandidate ? [['ROLL / ADD candidate', selectedCandidate.stress]] : [])].flatMap(([label, scenarios]) => (scenarios as typeof hold).map((s) => [String(label),s.declinePct,s.gross,s.debt,s.equity,s.equityPct,s.floorGap,s.maintenanceGap ?? '',s.premium,s.closeCredit,s.fees,s.financing])),
   ])
   const heldPuts = rows.filter(p=>isActiveProtectivePut(p,today))
-  const recommendation = ready ? ranking.recommendation : null
-  const proposed = !inventoryChanged&&!ranking.holdMeetsFloor ? recommendation??ranking.candidates[0] : null
+  const recommendation = ready ? ranking?.recommendation : null
+  const proposed = !inventoryChanged&&ranking&&!ranking.holdMeetsFloor ? recommendation??ranking.candidates[0] : null
   const costs = proposed?.stress[0]
-  const survivalDecision = ranking.survival.recommended
-  const statusTitle = inventoryChanged ? 'Sync your changed holdings first' : !ready ? chain?.ok?'Recommendation needs missing inputs':'Refresh to get your recommendation' : survivalDecision && !survivalDecision.id.startsWith('roll-') && survivalDecision.id!=='hold' ? 'Reduce margin risk before replacing protection' : ranking.holdMeetsFloor ? 'HOLD your current protection' : recommendation ? closePositionId ? 'ROLL to the best replacement' : 'ADD portfolio protection' : 'No option meets every target'
+  const survivalDecision = ranking?.survival.recommended
+  const statusTitle = analysis.pending ? 'Calculating protection…' : analysis.error ? 'Protection analysis unavailable' : inventoryChanged ? 'Sync your changed holdings first' : !ready ? chain?.ok?'Recommendation needs missing inputs':'Refresh to get your recommendation' : survivalDecision && !survivalDecision.id.startsWith('roll-') && survivalDecision.id!=='hold' ? 'Reduce margin risk before replacing protection' : ranking?.holdMeetsFloor ? 'HOLD your current protection' : recommendation ? closePositionId ? 'ROLL to the best replacement' : 'ADD portfolio protection' : 'No option meets every target'
   return <section className="space-y-4" aria-label="Portfolio protection decision">
     <div className="card flex flex-wrap items-end gap-3 p-4">
       <label className="min-w-48 flex-1 text-xs text-muted">Account
@@ -245,6 +268,9 @@ export function PortfolioProtection({ positions, accounts, onReviewEvidence, onP
       <div className="w-full text-xs text-muted">Equity <strong className="text-ink">{gross>0&&!balanceUnknown?pct((gross-debt)/gross*100):'Unknown'}</strong> · Margin used <strong className="text-ink">{balanceUnknown?'Needs refresh':usd(debt)}</strong> · Equity floor {survivalSettings.floorPct}%</div>
     </div>
 
+    {analysis.pending&&<p role="status" aria-live="polite" className="text-xs text-muted">Calculating protection{analysis.fallback?' · using this browser':''}… Current results and order reviews will appear when ready.</p>}
+    {analysis.drafting&&<p role="status" className="text-xs text-muted">Checking order review…</p>}
+    {analysis.error&&<p role="alert" className="text-xs text-neg">{analysis.error}. Change an input or refresh analysis to try again.</p>}
     {actionError&&<p role="alert" className="rounded-lg border border-brand/30 p-3 text-sm text-brand">{actionError}</p>}
     <div className="card p-4">
       <h2 className="text-sm font-semibold">Your current protection</h2>
@@ -258,14 +284,14 @@ export function PortfolioProtection({ positions, accounts, onReviewEvidence, onP
       <div className="text-xs text-muted">Recommendation</div>
       <h2 className="mt-1 text-xl font-semibold">{statusTitle}</h2>
       {survivalDecision && !survivalDecision.id.startsWith('roll-') && survivalDecision.id!=='hold' && <p className="mt-2 text-sm text-brand">{survivalDecision.label}. Review the survival comparison below.</p>}
-      {!ready ? <p className="mt-2 text-sm text-muted">{inventoryChanged?'Use Sync, then refresh this recommendation.':'Load current balances and quotes. Missing inputs can be completed in Settings below.'}</p> : ranking.holdMeetsFloor ? <p className="mt-2 text-sm text-muted">Keeping your current puts meets the modeled equity and margin targets. You can still choose protection now below.</p> : !proposed ? <p className="mt-2 text-sm text-muted">No supported option quotes are available for this comparison. Refresh or choose your own hedge below.</p> : <>
+      {!ready ? <p className="mt-2 text-sm text-muted">{analysis.pending?'Updating the comparison for your current inputs.':analysis.error?'The calculation could not finish. Refresh analysis to retry.':inventoryChanged?'Use Sync, then refresh this recommendation.':'Load current balances and quotes. Missing inputs can be completed in Settings below.'}</p> : ranking?.holdMeetsFloor ? <p className="mt-2 text-sm text-muted">Keeping your current puts meets the modeled equity and margin targets. You can still choose protection now below.</p> : !proposed ? <p className="mt-2 text-sm text-muted">No supported option quotes are available for this comparison. Refresh or choose your own hedge below.</p> : <>
         <p className="mt-2 text-base"><strong>{proposed.contracts} × QQQ {usd(proposed.quote.strike)} put</strong> · {shortDate(proposed.quote.expiration)}</p>
         <p className="mt-1 text-xs text-muted">{recommendation?'Best qualifying replacement across the tested strikes, expirations and quantities.':'Best available comparison. It still leaves a target shortfall or exceeds the model budget; this is not a model-endorsed roll.'}</p>
         <div className="mt-4 grid gap-3 sm:grid-cols-3">
           {[[closePositionId?'Sell current puts':'Option premium',usd(closePositionId?costs!.closeCredit:costs!.premium)], [closePositionId?'Buy replacement':'Contract fees',usd(closePositionId?costs!.premium:costs!.fees)], [costs!.netDebit<0?'Net cash released':'Estimated net cost',usd(Math.abs(costs!.netDebit))]].map(([label,value])=><div key={label} className="rounded-lg bg-surface-2/50 p-3"><div className="text-xs text-muted">{label}</div><div className="num mt-1 text-lg font-semibold">{value}</div></div>)}
         </div>
         <p className="mt-2 text-xs text-faint">Net cost includes {usd(costs!.fees)} in fees. Prices are estimates; review the limit prices before submission.</p>
-        <div className="mt-4"><Button variant="primary" disabled={busy||!!snapshot||!onPrepareOrder} onClick={()=>{if(recommendation)prepareOrder(proposed,'model');else{setManualSymbol(proposed.quote.symbol);setManualContracts(proposed.contracts);setOrderMode('on-demand')}}}>{recommendation?closePositionId?'Review recommended roll':'Review recommended protection':'Review risks for this comparison'} →</Button></div>
+        <div className="mt-4"><Button variant="primary" disabled={busy||analysis.pending||analysis.drafting||!!snapshot||!onPrepareOrder} onClick={()=>{if(recommendation)prepareOrder(proposed,'model');else{setManualSymbol(proposed.quote.symbol);setManualContracts(proposed.contracts);setOrderMode('on-demand')}}}>{recommendation?closePositionId?'Review recommended roll':'Review recommended protection':'Review risks for this comparison'} →</Button></div>
       </>}
       {!inventoryChanged && ready && proposed && <p className="mt-3 text-xs text-muted">At the final checkpoint after a modeled 30% crash: equity {pct(hold.find(s=>s.declinePct===30)!.equityPct)} holding current protection → {pct(proposed.stress.find(s=>s.declinePct===30)!.equityPct)} with this choice.</p>}
       {!ready&&chain?.ok&&<button className="mt-3 text-sm font-semibold text-brand" onClick={()=>{setSettingsOpen(true);setEvidenceOpen(true)}}>Show missing inputs ↓</button>}
@@ -285,12 +311,12 @@ export function PortfolioProtection({ positions, accounts, onReviewEvidence, onP
       </div>}
       {selectedCandidate&&!selectedCandidate.meetsFloor&&<label className="mt-3 flex items-start gap-2 text-xs text-brand"><input type="checkbox" checked={acknowledgedChoice===choiceKey} onChange={e=>setAcknowledgedChoice(e.target.checked?choiceKey:'')}/>I understand this choice leaves modeled equity or maintenance risk. Review only; unresolved broker evidence still blocks execution.</label>}
       {selectedCandidate&&!selectedCandidate.withinBudget&&<label className="mt-2 flex items-start gap-2 text-xs text-brand"><input type="checkbox" checked={overrideChoice===choiceKey} onChange={e=>setOverrideChoice(e.target.checked?choiceKey:'')}/>Override my purchase budget for this specific review.</label>}
-      <div className="mt-4"><Button variant="primary" disabled={!draft||!onPrepareOrder||busy||orderMode!=='on-demand'} onClick={()=>prepareOrder()}>Review my choice →</Button></div>
+      <div className="mt-4"><Button variant="primary" disabled={analysis.pending||analysis.drafting||!draft||!onPrepareOrder||busy||orderMode!=='on-demand'} onClick={()=>prepareOrder()}>Review my choice →</Button></div>
       {!draft&&<p className="mt-2 text-xs text-muted">{snapshot?'Return to your synced portfolio to prepare an order.':'Current balances, quotes and verified maintenance evidence are required. Estimates remain available above.'}</p>}
     </details>
 
     {selectedCandidate&&<details className="card p-4"><summary className="cursor-pointer text-xs font-semibold">Selected quote & pricing evidence</summary><p className="mt-2 text-xs text-muted">{selectedCandidate.quote.symbol} · {selectedCandidate.quote.quoteTime?new Date(selectedCandidate.quote.quoteTime).toLocaleString():'Quote timestamp missing'} · multiplier {selectedCandidate.quote.multiplier??'Unknown'}. Values below are broker quote fields; forward values are model estimates.</p><div className="mt-3 grid grid-cols-3 gap-3 text-xs">{[['Bid',selectedCandidate.quote.bid],['Ask',selectedCandidate.quote.ask],['Midpoint',selectedCandidate.quote.ask!=null&&selectedCandidate.quote.bid!=null?(selectedCandidate.quote.ask+selectedCandidate.quote.bid)/2:null],['IV (%)',selectedCandidate.quote.volatility],['Delta',selectedCandidate.quote.delta],['Gamma',selectedCandidate.quote.gamma],['Theta',selectedCandidate.quote.theta],['Vega',selectedCandidate.quote.vega],['Open interest',selectedCandidate.quote.openInterest],['Volume',selectedCandidate.quote.volume]].map(([label,value])=><div key={String(label)}><div className="text-muted">{label}</div><div className="num mt-1">{value==null?'Unknown':typeof value==='number'?value.toLocaleString(undefined,{maximumFractionDigits:4}):value}</div></div>)}</div></details>}
-    {!inventoryChanged&&<MarginSurvivalDashboard report={{...ranking.survival,strategies:manualCandidate?.survival?[...ranking.survival.strategies,manualCandidate.survival]:ranking.survival.strategies,recommended:balancesConfirmed?ranking.survival.recommended:null,missing:[...new Set([...ranking.survival.missing,...issues])],explanation:balancesConfirmed?ranking.survival.explanation:'Refresh and reconcile this account’s balances before relying on a recommendation. Scenario estimates remain hypothetical.',alerts:[...ranking.survival.alerts,...(requirementsChanged?[{id:'requirements-changed',message:'Schwab maintenance requirements changed since the previous refresh. Review the updated scenarios.',severity:'warning' as const}]:[])]}}/>}
+    {!inventoryChanged&&ranking&&<MarginSurvivalDashboard report={{...ranking.survival,strategies:manualCandidate?.survival?[...ranking.survival.strategies,manualCandidate.survival]:ranking.survival.strategies,recommended:balancesConfirmed?ranking.survival.recommended:null,missing:[...new Set([...ranking.survival.missing,...issues])],explanation:balancesConfirmed?ranking.survival.explanation:'Refresh and reconcile this account’s balances before relying on a recommendation. Scenario estimates remain hypothetical.',alerts:[...ranking.survival.alerts,...(requirementsChanged?[{id:'requirements-changed',message:'Schwab maintenance requirements changed since the previous refresh. Review the updated scenarios.',severity:'warning' as const}]:[])]}}/>}
     <details className="card p-4"><summary className="cursor-pointer text-sm font-semibold">Simulation settings & scheduled cash flows</summary><p className="mt-2 text-xs text-muted">Daily simulations include at least 90 days and all modeled expirations. Expiry assumes selling or monetizing intrinsic value and applying proceeds to debt; US equity puts are physically settled in practice. This requires broker execution and is not automatic cash settlement. Forward option marks use a midpoint-calibrated European approximation with conservative spreads; American exercise, dividends, liquidity and gaps can differ.</p>
       {(survivalSaveError)&&<p className="text-xs text-neg">Could not save simulation settings on this browser.</p>}
       <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">{([
@@ -309,7 +335,7 @@ export function PortfolioProtection({ positions, accounts, onReviewEvidence, onP
     <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">{([
       ['Stress horizon (days)',horizonDays,30,180,setHorizon], ['Margin interest (% / year)',ratePct,0,50,setRate], ['Fee per contract / leg ($)',feePerContract,0,20,setFee], ['Maximum contracts to compare',maxContracts,1,100,(n:number)=>setMaxContracts(Math.trunc(n))], ['Margin debt ($)',debt,0,10000000,(n:number)=>{setDebt(n);setConfirmed(false)}], ...(snapshot ? [['Snapshot cash ($)',cashOverride,-1000000,1000000,(n:number)=>{setCash(n);setConfirmed(false)}]] : []),
     ] as [string,number,number,number,(n:number)=>void][]).map(([label,value,min,max,set]) => <label key={label} className="text-xs text-muted">{label}<RiskNumber label={label} value={value} min={min} max={max} commit={(n)=>{if(n!=null)set(n)}}/></label>)}</div>
-    <div className="flex flex-wrap gap-2"><Button disabled={busy || !stocks.length} onClick={loadSchwab}>Refresh balances & risk</Button><Button disabled={busy || !stocks.length} onClick={history}>Recalculate price relationships</Button><Button disabled={busy} onClick={loadQuotes}>Refresh option quotes</Button><Button onClick={exportReview}>Download comparison</Button><label className="cursor-pointer rounded-lg border border-border p-2 text-xs">Compare a Positions CSV<input aria-label="Positions risk-review CSV" type="file" accept=".csv" className="sr-only" onChange={e=>{void loadCsv(e.target.files?.[0]);e.target.value=''}}/></label>{snapshot&&<Button onClick={()=>{setSnapshot(null);setAnalysisAccount(accounts[0]?.id??'all');setDebt(null);setSchwabBalance(null);setClose('');setSelected('')}}>Return to saved portfolio</Button>}</div></div></details>
+    <div className="flex flex-wrap gap-2"><Button disabled={busy || !stocks.length} onClick={loadSchwab}>Refresh balances & risk</Button><Button disabled={busy || !stocks.length} onClick={history}>Recalculate price relationships</Button><Button disabled={busy} onClick={loadQuotes}>Refresh option quotes</Button><Button disabled={!ranking||analysis.pending} onClick={exportReview}>Download comparison</Button><label className="cursor-pointer rounded-lg border border-border p-2 text-xs">Compare a Positions CSV<input aria-label="Positions risk-review CSV" type="file" accept=".csv" className="sr-only" onChange={e=>{void loadCsv(e.target.files?.[0]);e.target.value=''}}/></label>{snapshot&&<Button onClick={()=>{setSnapshot(null);setAnalysisAccount(accounts[0]?.id??'all');setDebt(null);setSchwabBalance(null);setClose('');setSelected('')}}>Return to saved portfolio</Button>}</div></div></details>
       {snapshot&&<label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I confirmed this CSV snapshot’s cash and margin debt.</label>}
           {!ready && <div className="space-y-3 rounded-lg border border-border-soft p-3"><h3 className="text-sm font-semibold">{inventoryChanged?'Your holdings changed—sync first':chain?'A few details still need your attention':'Start with your latest Schwab data'}</h3><p className="text-xs text-muted">Press Refresh analysis. If a holding's maintenance requirement is missing, enter it from Schwab in Holding details.</p><button onClick={()=>setEvidenceOpen(true)} className="text-xs font-semibold text-brand">Open holding details ↓</button><details><summary className="cursor-pointer text-xs text-muted">See remaining checks</summary><div className="mt-3 space-y-2">{[...issueGroups].map(([category, details]) => <details key={category} className="rounded-lg border border-border-soft p-2 text-xs"><summary className="cursor-pointer font-medium">{category} · {details.length} item{details.length===1?'':'s'}</summary><ul className="mt-2 max-h-48 space-y-1 overflow-auto text-muted">{details.map((issue,i)=><li key={i}>{issue}</li>)}</ul></details>)}</div></details></div>}
           <details id="protection-evidence" open={evidenceOpen} onToggle={(e)=>setEvidenceOpen(e.currentTarget.open)}><summary className="cursor-pointer text-sm font-semibold">Holding exposure and evidence</summary><p className="my-3 text-xs text-muted">Beta is the total observed response to QQQ, including embedded leverage. Leverage is optional context, reported separately and never multiplied into beta again. Correlation alone does not determine loss size. Missing beta uses 1 only for an explicitly provisional stress preview.</p><div className="max-h-96 overflow-auto"><table className="w-full min-w-[1050px] text-left text-xs"><thead className="sticky top-0 bg-surface"><tr>{['Holding / account','Value','QQQ beta','Correlation','Leverage (x, optional)','Maintenance (%)','Broker evidence / date'].map((h) => <th className="p-2" key={h}>{h}</th>)}</tr></thead><tbody>{stocks.map((p) => { const r = risks[riskKey(p)] ?? {}; return <tr key={p.id} className="border-t border-border-soft"><td className="p-2"><strong>{p.symbol}</strong><div className="text-faint">{accounts.find((a) => a.id === p.accountId)?.name ?? p.accountId.replace('csv:','')}</div><div className="max-w-60 text-[10px] text-faint">{r.source ?? 'Risk evidence missing'}</div></td><td className="num p-2">{usd(p.shares*p.lastPrice)}</td>{([['beta',-5,8],['correlation',-1,1],['leverage',-5,5],['maintenancePct',0,1000]] as const).map(([key,min,max]) => <td className="p-2" key={key}><RiskNumber label={`${p.symbol} ${p.accountId} ${key}`} value={r[key]} min={min} max={max} precision={key==='beta'||key==='correlation'?3:undefined} placeholder={key==='leverage'?'Optional':'Unknown'} commit={(n)=>update(p,{[key]:n,...(key==='beta'||key==='correlation'?{source:'Manual scenario assumption'}:key==='maintenancePct'?{maintenanceSource:'Manual scenario assumption'}:{})})}/></td>)}<td className="p-2"><input aria-label={`${p.symbol} ${p.accountId} margin evidence`} placeholder="Broker screen / date" value={r.maintenanceSource ?? ''} onChange={(e) => update(p,{maintenanceSource:e.target.value.slice(0,180)})} className={control}/></td></tr>})}</tbody></table></div></details>

@@ -1,7 +1,7 @@
 import { positionSources } from '../lib/position-sources'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, NavLink, Outlet, ScrollRestoration, useLocation } from 'react-router-dom'
 import { useEffect, useRef, useState } from 'react'
-import { TrendingUp as TrendingIcon, RefreshCw, ChevronDown, Layers, RotateCcw, Zap, FlaskConical, Upload, LayoutDashboard, ChartNoAxesCombined, ReceiptText, Landmark, Coins, CalendarCheck, BookOpenText, Goal, Cable, Sparkles, History, FileText, ShieldCheck, Settings, Umbrella } from 'lucide-react'
+import { TrendingUp as TrendingIcon, RefreshCw, ChevronDown, Layers, RotateCcw, Zap, FlaskConical, Upload, LayoutDashboard, ChartNoAxesCombined, ReceiptText, Landmark, Coins, CalendarCheck, BookOpenText, Goal, Cable, History, FileText, ShieldCheck, Settings, Umbrella, Menu } from 'lucide-react'
 import { useStore } from '../lib/store'
 import { schwabStatus, schwabSync } from '../lib/api'
 import { relTime } from '../lib/format'
@@ -10,6 +10,9 @@ import { useToast } from './Toast'
 import { AppTools } from './AppTools'
 import { PremiumTools } from './PremiumTools'
 import { useConfirmDialog } from './ConfirmDialog'
+import { Modal } from './Modal'
+import { NAVIGATION, NAV_GROUPS, primaryNavigation } from '../lib/navigation'
+import { preloadPage } from '../lib/page-loaders'
 
 // Brand mark: a rounded gradient tile with an upward "portfolio growth" line.
 function LogoMark({ size = 34 }: { size?: number }) {
@@ -37,9 +40,9 @@ function LogoMark({ size = 34 }: { size?: number }) {
 
 function Logo() {
   return (
-    <NavLink to="/" className="flex shrink-0 items-center gap-2.5 pr-1">
+    <NavLink to="/" aria-label="SimonFIRE home" className="flex shrink-0 items-center gap-2.5 pr-1">
       <LogoMark />
-      <span className="text-[17px] font-semibold tracking-[-0.03em]">
+      <span className="text-[17px] font-semibold tracking-[-0.03em] max-[420px]:text-[14px]">
         <span className="text-ink">Simon</span>
         <span className="bg-gradient-to-r from-[#e1c887] to-[#a98343] bg-clip-text text-transparent">
           FIRE
@@ -49,23 +52,8 @@ function Logo() {
   )
 }
 
-const NAV = [
-  { to: '/', label: 'Today', end: true, icon: LayoutDashboard },
-  { to: '/positions', label: 'Positions', icon: ChartNoAxesCombined },
-  { to: '/history', label: 'Historical Value', icon: History },
-  { to: '/transactions', label: 'Transactions', icon: ReceiptText },
-  { to: '/cash-flow', label: 'Cash Flow', icon: Landmark },
-  { to: '/dividends', label: 'Dividends', icon: Coins },
-  { to: '/month-close', label: 'Month Close', icon: CalendarCheck },
-  { to: '/ledger', label: 'Ledger', icon: BookOpenText },
-  { to: '/allocation', label: 'Allocation', icon: Goal },
-  { to: '/protection', label: 'Protection', icon: Umbrella },
-  { to: '/fire-model', label: 'FIRE Model', icon: TrendingIcon },
-  { to: '/reports', label: 'Reports', icon: FileText },
-  { to: '/data-quality', label: 'Data Quality', icon: ShieldCheck },
-  { to: '/preferences', label: 'Preferences', icon: Settings },
-  { to: '/connections', label: 'Connections', icon: Cable },
-]
+const NAV_ICONS:Record<string,typeof LayoutDashboard>={'/':LayoutDashboard,'/positions':ChartNoAxesCombined,'/history':History,'/transactions':ReceiptText,'/cash-flow':Landmark,'/dividends':Coins,'/month-close':CalendarCheck,'/ledger':BookOpenText,'/allocation':Goal,'/protection':Umbrella,'/fire-model':TrendingIcon,'/reports':FileText,'/data-quality':ShieldCheck,'/preferences':Settings,'/connections':Cable}
+const NAV=NAVIGATION.map(item=>({...item,icon:NAV_ICONS[item.to]}))
 
 // A single compact pill that folds "where the data came from" and "how fresh it
 // is" together, replacing the two separate badges that used to sit in the header.
@@ -116,6 +104,7 @@ function AvatarMenu({ onReset }: { onReset: () => void }) {
     <div className="relative" ref={ref}>
       <button
         onClick={() => setOpen((o) => !o)}
+        aria-label="Account menu" aria-expanded={open}
         className="grid h-9 w-9 place-items-center rounded-full border border-[#b99550]/30 bg-gradient-to-br from-[#3a3122] to-[#171a20] text-xs font-semibold text-[#e1c887] outline-none ring-offset-2 ring-offset-bg hover:ring-2 hover:ring-[#b99550]/30"
       >
         RS
@@ -152,6 +141,7 @@ function AccountScope({ placement = 'bottom' }: { placement?: 'top' | 'bottom' }
     <div className="relative min-w-0 max-w-full">
       <button
         onClick={() => setOpen((o) => !o)}
+        aria-label="Select account" aria-expanded={open}
         className="flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-border bg-white/[0.025] px-3 py-2.5 text-sm hover:bg-white/[0.05]"
       >
         <Layers size={15} className="text-brand" />
@@ -209,6 +199,8 @@ export default function Layout() {
   const { data, syncAll, applyImport, reset, undoLabel, undoLast } = useStore()
   const [syncing, setSyncing] = useState(false)
   const [autoSyncing, setAutoSyncing] = useState(false)
+  const [navigationOpen,setNavigationOpen] = useState(false)
+  const isSyncing=syncing||autoSyncing
   const [privacy, setPrivacy] = useState(() => localStorage.getItem('simonfire.privacy') === 'on')
   const compactDensity = localStorage.getItem('simonfire.density') === 'compact'
   const { push } = useToast()
@@ -242,6 +234,7 @@ export default function Layout() {
 
   // Manual sync: pull live from Schwab if connected, otherwise refresh sample prices.
   const doSync = async () => {
+    if(isSyncing)return
     setSyncing(true)
     try {
       const st = await schwabStatus()
@@ -249,9 +242,13 @@ export default function Layout() {
         const r = await schwabSync()
         if (r.ok && r.payload) { applyImport(r.payload, 'replace', 'live'); push('Portfolio synchronized', 'success', `${r.payload.transactions.length} transactions refreshed`) }
         else { push('Schwab sync failed', 'error', r.error || 'Your saved data was not changed'); return }
-      } else {
+      } else if(data.source==='sample') {
         syncAll(); push('Sample prices refreshed', 'info')
+      } else {
+        push('Reconnect Schwab to sync', 'error', 'Your saved portfolio is unchanged. Open Connections to reconnect.')
       }
+    } catch {
+      push('Sync unavailable', 'error', 'Your saved portfolio is unchanged. Please try again.')
     } finally {
       setSyncing(false)
     }
@@ -261,28 +258,17 @@ export default function Layout() {
 
   return (
     <div className={clsx('min-h-full', privacy && 'privacy-mode', compactDensity && 'density-compact')}>
+      <ScrollRestoration getKey={location=>location.pathname}/>
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[248px] flex-col overflow-hidden border-r border-white/[0.06] bg-[#090c11]/95 px-4 py-5 backdrop-blur-xl lg:flex">
         <div className="shrink-0 px-2"><Logo /></div>
-        <div className="mt-8 flex shrink-0 items-center gap-2 px-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-faint">
-          <Sparkles size={11} className="text-[#c7a96b]" /> Portfolio
-        </div>
-        <nav className="mt-3 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto overscroll-contain pb-3 pr-1">
-          {NAV.map((n) => {
-            const Icon = n.icon
-            return (
-              <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => clsx('group flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-medium transition-all', isActive ? 'bg-gradient-to-r from-[#c7a96b]/15 to-transparent text-[#e4cc8e] shadow-[inset_1px_0_0_#c7a96b]' : 'text-muted hover:bg-white/[0.035] hover:text-ink')}>
-                <Icon size={17} strokeWidth={1.7} /> {n.label}
-              </NavLink>
-            )
-          })}
-        </nav>
+        <nav aria-label="Main navigation" className="mt-6 min-h-0 flex-1 overflow-y-auto overscroll-contain pb-3 pr-1">{NAV_GROUPS.map(group=><div key={group} className="mb-5"><div className="mb-2 px-3 text-[10px] font-semibold uppercase tracking-[.16em] text-faint">{group}</div><div className="space-y-0.5">{NAV.filter(n=>n.group===group).map(n=>{const Icon=n.icon;return <NavLink key={n.to} to={n.to} end={n.end} onMouseEnter={()=>preloadPage(n.to)} onFocus={()=>preloadPage(n.to)} className={({isActive})=>clsx('group flex items-center gap-3 rounded-xl px-3 py-2 text-[13px] font-medium transition-colors',isActive?'bg-brand/12 text-[#e4cc8e] shadow-[inset_2px_0_0_#c7a96b]':'text-muted hover:bg-white/[.035] hover:text-ink')}><Icon size={17} strokeWidth={1.7}/>{n.label}</NavLink>})}</div></div>)}</nav>
         <div className="shrink-0 space-y-3 border-t border-white/[0.06] pt-4">
           <AppTools privacy={privacy} onPrivacy={() => setPrivacy((value) => { localStorage.setItem('simonfire.privacy', value ? 'off' : 'on'); return !value })}/>
           <AccountScope placement="top" />
           <StatusPill source={data.source} lastSyncAt={data.lastSyncAt} syncing={autoSyncing} />
           <div className="flex items-center gap-2">
-            <button onClick={doSync} className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-border bg-white/[0.025] px-3 py-2.5 text-sm font-medium hover:bg-white/[0.05]">
-              <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} /> Sync
+            <button onClick={doSync} disabled={isSyncing} aria-label={isSyncing?'Synchronizing portfolio':'Sync portfolio'} className="disabled:cursor-wait disabled:opacity-60 flex flex-1 items-center justify-center gap-2 rounded-xl border border-border bg-white/[0.025] px-3 py-2.5 text-sm font-medium hover:bg-white/[0.05]">
+              <RefreshCw size={14} className={isSyncing ? 'animate-spin' : ''} /> Sync
             </button>
             <AvatarMenu onReset={handleReset} />
           </div>
@@ -294,35 +280,16 @@ export default function Layout() {
           <Logo />
           <div className="ml-auto flex items-center gap-2">
             <AppTools compact privacy={privacy} onPrivacy={() => setPrivacy((value) => { localStorage.setItem('simonfire.privacy', value ? 'off' : 'on'); return !value })}/>
-            <button onClick={doSync} className="grid h-9 w-9 place-items-center rounded-xl border border-border bg-surface" title="Sync now">
-              <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
+            <button onClick={doSync} disabled={isSyncing} aria-label={isSyncing?'Synchronizing portfolio':'Sync portfolio'} className="disabled:cursor-wait disabled:opacity-60 grid h-9 w-9 place-items-center rounded-xl border border-border bg-surface" title="Sync now">
+              <RefreshCw size={14} className={isSyncing ? 'animate-spin' : ''} />
             </button>
-            <AvatarMenu onReset={handleReset} />
+            <div className="max-[420px]:hidden"><AvatarMenu onReset={handleReset} /></div>
           </div>
         </div>
-        <nav className="flex items-center gap-1 overflow-x-auto px-3 pb-2">
-            {NAV.map((n) => (
-              <NavLink
-                key={n.to}
-                to={n.to}
-                end={n.end}
-                className={({ isActive }) =>
-                  clsx(
-                    'whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
-                    isActive
-                      ? 'bg-[#c7a96b]/15 text-[#e1c887]'
-                      : 'text-muted hover:bg-surface-2 hover:text-ink',
-                  )
-                }
-              >
-                {n.label}
-              </NavLink>
-            ))}
-        </nav>
       </header>
 
       <a href="#main-content" className="fixed left-3 top-3 z-[300] -translate-y-20 rounded-lg bg-brand px-3 py-2 text-sm font-semibold text-white focus:translate-y-0">Skip to content</a>
-      <main id="main-content" tabIndex={-1} className="mx-auto max-w-[1480px] px-4 py-7 pb-20 sm:px-6 lg:ml-[248px] lg:px-10 lg:py-9 xl:px-12">
+      <main id="main-content" tabIndex={-1} className="mx-auto max-w-[1480px] px-4 py-5 pb-28 sm:px-6 lg:ml-[248px] lg:px-10 lg:py-9 xl:px-12">
         {(syncing || autoSyncing) && <div className="mb-4 flex items-center gap-2 rounded-xl border border-[#c7a96b]/20 bg-[#c7a96b]/8 px-4 py-2.5 text-xs text-[#dec78f]"><RefreshCw size={13} className="animate-spin" /> Securely refreshing portfolio data…</div>}
         {basisSources.quantityChanges > 0 && <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#e1c887]/20 bg-[#e1c887]/[.06] px-4 py-2.5 text-xs"><span>{basisSources.quantityChanges} {basisSources.quantityChanges === 1 ? 'holding has a quantity that differs' : 'holdings have quantities that differ'} from their active CSV cost-basis snapshots. Check cost basis before relying on gains.</span><Link to="/data-quality" className="shrink-0 font-semibold text-[#e1c887]">Review</Link></div>}
         {undoLabel && <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#5aa2ff]/20 bg-[#5aa2ff]/8 px-4 py-2.5 text-xs"><span>{undoLabel} completed.</span><button onClick={undoLast} className="font-semibold text-[#7fb5ff]">Undo</button></div>}
@@ -332,6 +299,8 @@ export default function Layout() {
         </div>
         <Outlet />
       </main>
+      <nav aria-label="Quick navigation" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-white/[.08] bg-bg/95 px-2 pt-2 backdrop-blur-xl lg:hidden" style={{paddingBottom:'max(.5rem, env(safe-area-inset-bottom))'}}>{primaryNavigation.map(n=>{const Icon=NAV_ICONS[n.to];return <NavLink to={n.to} key={n.to} end={n.end} onFocus={()=>preloadPage(n.to)} className={({isActive})=>clsx('flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl px-1 text-[10px] font-medium',isActive?'bg-brand/10 text-brand':'text-muted')}><Icon size={19}/>{n.label}</NavLink>})}<button type="button" aria-label="All pages" aria-expanded={navigationOpen} onClick={()=>setNavigationOpen(true)} className="flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl text-[10px] text-muted"><Menu size={19}/>More</button></nav>
+      <Modal open={navigationOpen} onClose={()=>setNavigationOpen(false)} title="Your workspace" subtitle="Find the page for what you want to do" width="max-w-xl"><div className="space-y-5">{NAV_GROUPS.map(group=><div key={group}><h3 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-faint">{group}</h3><div className="grid gap-1 sm:grid-cols-2">{NAV.filter(n=>n.group===group).map(n=>{const Icon=n.icon;return <NavLink key={n.to} to={n.to} end={n.end} onClick={()=>setNavigationOpen(false)} onFocus={()=>preloadPage(n.to)} className={({isActive})=>clsx('flex items-center gap-3 rounded-xl px-3 py-3',isActive?'bg-brand/10 text-brand':'hover:bg-surface-2')}><Icon size={18}/><span><span className="block text-sm font-medium">{n.label}</span><span className="mt-0.5 block text-[11px] text-muted">{n.description}</span></span></NavLink>})}</div></div>)}<div className="flex items-center justify-between border-t border-border-soft pt-4 min-[421px]:hidden"><span className="text-xs text-muted">Account options</span><AvatarMenu onReset={handleReset}/></div></div></Modal>
     </div>
   )
 }

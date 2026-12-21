@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.protection.test.json","compilerOptions":{"outDir":"/tmp/simonfire-sample-refresh-tests"},"include":["test-sample-refresh.ts"]}

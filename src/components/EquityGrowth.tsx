@@ -15,9 +15,9 @@ export function EquityGrowth({ result: r, sample }: { result: Growth; sample: bo
     <div className="flex flex-wrap items-center gap-2 text-[10px] uppercase tracking-[.14em] text-[#d8bd7a]">
       <span>Accumulation progress</span><span className="rounded-full border border-white/10 px-2 py-1 text-faint">{sample ? 'Sample data' : !available ? 'Incomplete history' : r.balanceEstimated ? 'Includes saved balances' : 'Recorded statements'}</span>
     </div>
-    <h1 className="mt-3 text-xl font-medium tracking-tight sm:text-2xl">Net equity growth after spending</h1>
+    <h2 className="mt-3 text-xl font-medium tracking-tight sm:text-2xl">Net equity growth after spending</h2>
     <p className="mt-1 text-sm text-muted">Includes W-2 contributions and portfolio results · margin debt already deducted</p>
-    <div className={clsx('num mt-4 break-words text-4xl font-semibold tracking-[-.045em] sm:text-6xl', available && posNeg(r.totalGrowth!))} data-testid="equity-growth-value">{available ? usd(r.totalGrowth!, { sign: true }) : '—'}</div>
+    <div className={clsx('num mt-4 break-words font-semibold tracking-[-.045em]',available?'text-4xl sm:text-6xl':'text-sm text-muted', available && posNeg(r.totalGrowth!))} data-testid="equity-growth-value">{available ? usd(r.totalGrowth!, { sign: true }) : 'More history needed'}</div>
     {r.from && <p className="mt-3 text-xs text-muted">{shortDate(r.from)} – {shortDate(r.to)} · recorded months in the selected range</p>}
     <p className="mt-3 max-w-3xl text-sm leading-6 text-muted">{!available ? r.reason : r.totalGrowth! > .005 ? 'Your net equity grew after recorded spending and costs, with new contributions included.' : r.totalGrowth! < -.005 ? 'Your net equity declined after recorded spending and costs, even with new contributions included.' : 'Your net equity held steady after recorded spending and costs, with new contributions included.'}</p>
     {r.balancesAvailable ? <>

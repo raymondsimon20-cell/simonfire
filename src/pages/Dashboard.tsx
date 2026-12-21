@@ -33,7 +33,7 @@ import { DataReconciliation } from '../components/DataReconciliation'
 
 export default function Dashboard() {
   const { data, applyImport, syncAll } = useStore()
-  const { positions, transactions, lastSyncAt } = useScoped()
+  const { positions, transactions, lastSyncAt, scope } = useScoped()
   const navigate = useNavigate()
   const [selectedPos, setSelectedPos] = useState<Position | null>(null)
   const [selectedTxn, setSelectedTxn] = useState<Transaction | null>(null)
@@ -41,6 +41,7 @@ export default function Dashboard() {
   const { push } = useToast()
 
   const syncNow = async () => {
+    if(syncing)return
     setSyncing(true)
     try {
       const st = await schwabStatus()
@@ -48,9 +49,13 @@ export default function Dashboard() {
         const r = await schwabSync()
         if (r.ok && r.payload) { applyImport(r.payload, 'replace', 'live'); push('Account synchronized', 'success') }
         else { push('Sync failed', 'error', r.error || 'Your data was not changed'); return }
-      } else {
+      } else if(data.source==='sample') {
         syncAll(); push('Sample prices refreshed', 'info')
+      } else {
+        push('Reconnect Schwab to sync', 'error', 'Your saved portfolio is unchanged. Open Connections to reconnect.')
       }
+    } catch {
+      push('Sync unavailable', 'error', 'Your saved portfolio is unchanged. Please try again.')
     } finally {
       setSyncing(false)
     }
@@ -83,6 +88,7 @@ export default function Dashboard() {
 
   return (
     <div>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-medium uppercase tracking-[.15em] text-brand">Today</p><h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Your portfolio, at a glance</h1><p className="mt-2 text-sm text-muted">Your balances, income and next steps in one place.</p></div><div className="flex flex-wrap gap-2"><Link to="/transactions" className="rounded-xl border border-border px-3 py-2 text-xs font-medium hover:bg-surface-2">Review activity</Link><Link to="/protection" className="rounded-xl border border-brand/25 bg-brand/5 px-3 py-2 text-xs font-medium text-brand hover:bg-brand/10">Check protection →</Link></div></div>
       <PlanHealth />
       <SyncChanges />
       <DataReconciliation />
@@ -95,7 +101,7 @@ export default function Dashboard() {
         </Link>
       </div>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-        {data.accounts.map((a) => (
+        {data.accounts.filter(a=>scope==='all'||a.id===scope).map((a) => (
           <AccountCard
             key={a.id}
             account={a}

@@ -3,10 +3,10 @@ import { Link, NavLink, Outlet, ScrollRestoration, useLocation } from 'react-rou
 import { useEffect, useRef, useState } from 'react'
 import { TrendingUp as TrendingIcon, RefreshCw, ChevronDown, Layers, RotateCcw, Zap, FlaskConical, Upload, LayoutDashboard, ChartNoAxesCombined, ReceiptText, Landmark, Coins, CalendarCheck, BookOpenText, Goal, Cable, History, FileText, ShieldCheck, Settings, Umbrella, Menu } from 'lucide-react'
 import { useStore } from '../lib/store'
-import { schwabStatus, schwabSync } from '../lib/api'
+import { useSchwabSync } from '../lib/schwab-sync-context'
+import { SchwabSyncButton } from './SchwabSyncButton'
 import { relTime } from '../lib/format'
 import clsx from 'clsx'
-import { useToast } from './Toast'
 import { AppTools } from './AppTools'
 import { PremiumTools } from './PremiumTools'
 import { useConfirmDialog } from './ConfirmDialog'
@@ -60,15 +60,17 @@ const NAV=NAVIGATION.map(item=>({...item,icon:NAV_ICONS[item.to]}))
 function StatusPill({
   source,
   lastSyncAt,
-  syncing,
 }: {
   source?: string
   lastSyncAt: string
-  syncing?: boolean
 }) {
+  const {phase,connected,needsReconnect}=useSchwabSync()
+  const syncing=phase==='syncing'||phase==='checking'
   const cfg = syncing
     ? { dot: 'bg-[#3fd6a8]', text: 'text-muted', icon: <RefreshCw size={11} className="animate-spin" />, label: 'Syncing…' }
-    : source === 'live'
+    : source === 'live' && !connected
+      ? { dot: 'bg-[#f0a94a]', text: 'text-[#f0a94a]', icon: <Cable size={11} />, label: needsReconnect?'Reconnect Schwab':phase==='error'?'Sync unavailable':'Saved Schwab data' }
+      : source === 'live'
       ? { dot: 'bg-[#3fd88a]', text: 'text-[#3fd88a]', icon: <Zap size={11} />, label: 'Live · Schwab' }
       : source === 'imported'
         ? { dot: 'bg-[#5aa2ff]', text: 'text-[#5aa2ff]', icon: <Upload size={11} />, label: 'Imported' }
@@ -196,14 +198,11 @@ function AccountScope({ placement = 'bottom' }: { placement?: 'top' | 'bottom' }
 }
 
 export default function Layout() {
-  const { data, syncAll, applyImport, reset, undoLabel, undoLast } = useStore()
-  const [syncing, setSyncing] = useState(false)
-  const [autoSyncing, setAutoSyncing] = useState(false)
+  const { data, reset, undoLabel, undoLast } = useStore()
+  const {phase}=useSchwabSync()
   const [navigationOpen,setNavigationOpen] = useState(false)
-  const isSyncing=syncing||autoSyncing
   const [privacy, setPrivacy] = useState(() => localStorage.getItem('simonfire.privacy') === 'on')
   const compactDensity = localStorage.getItem('simonfire.density') === 'compact'
-  const { push } = useToast()
   const location = useLocation()
   const dialogs = useConfirmDialog()
   const basisSources = positionSources(data.accounts, data.positions, data.csvPositionAuthority ?? [], data.historicalBalances ?? [])
@@ -212,47 +211,6 @@ export default function Layout() {
     const label = NAV.find((n) => n.to === location.pathname)?.label ?? (location.pathname.startsWith('/account/') ? 'Account' : 'Portfolio')
     document.title = `${label} · SimonFIRE`
   }, [location.pathname])
-
-  // Auto-sync on load: if this browser is connected to Schwab, pull live data so
-  // every browser/device shows the real portfolio without a manual sync.
-  useEffect(() => {
-    let cancelled = false
-    schwabStatus().then((st) => {
-      if (cancelled || !st.connected) return
-      setAutoSyncing(true)
-      schwabSync().then((r) => {
-        if (!cancelled && r.ok && r.payload) applyImport(r.payload, 'replace', 'live')
-        if (!cancelled && !r.ok) push('Schwab sync needs attention', 'error', r.error || 'Saved data was not changed. Retry from Connections.')
-        if (!cancelled) setAutoSyncing(false)
-      })
-    })
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  // Manual sync: pull live from Schwab if connected, otherwise refresh sample prices.
-  const doSync = async () => {
-    if(isSyncing)return
-    setSyncing(true)
-    try {
-      const st = await schwabStatus()
-      if (st.connected) {
-        const r = await schwabSync()
-        if (r.ok && r.payload) { applyImport(r.payload, 'replace', 'live'); push('Portfolio synchronized', 'success', `${r.payload.transactions.length} transactions refreshed`) }
-        else { push('Schwab sync failed', 'error', r.error || 'Your saved data was not changed'); return }
-      } else if(data.source==='sample') {
-        syncAll(); push('Sample prices refreshed', 'info')
-      } else {
-        push('Reconnect Schwab to sync', 'error', 'Your saved portfolio is unchanged. Open Connections to reconnect.')
-      }
-    } catch {
-      push('Sync unavailable', 'error', 'Your saved portfolio is unchanged. Please try again.')
-    } finally {
-      setSyncing(false)
-    }
-  }
 
   const handleReset = async () => { if (await dialogs.confirm('Reset SimonFIRE', 'Replace current local data with the sample portfolio? Export a backup first if you may need this data.', 'Reset data')) reset() }
 
@@ -265,11 +223,9 @@ export default function Layout() {
         <div className="shrink-0 space-y-3 border-t border-white/[0.06] pt-4">
           <AppTools privacy={privacy} onPrivacy={() => setPrivacy((value) => { localStorage.setItem('simonfire.privacy', value ? 'off' : 'on'); return !value })}/>
           <AccountScope placement="top" />
-          <StatusPill source={data.source} lastSyncAt={data.lastSyncAt} syncing={autoSyncing} />
+          <StatusPill source={data.source} lastSyncAt={data.lastSyncAt} />
           <div className="flex items-center gap-2">
-            <button onClick={doSync} disabled={isSyncing} aria-label={isSyncing?'Synchronizing portfolio':'Sync portfolio'} className="disabled:cursor-wait disabled:opacity-60 flex flex-1 items-center justify-center gap-2 rounded-xl border border-border bg-white/[0.025] px-3 py-2.5 text-sm font-medium hover:bg-white/[0.05]">
-              <RefreshCw size={14} className={isSyncing ? 'animate-spin' : ''} /> Sync
-            </button>
+            <SchwabSyncButton />
             <AvatarMenu onReset={handleReset} />
           </div>
         </div>
@@ -280,9 +236,7 @@ export default function Layout() {
           <Logo />
           <div className="ml-auto flex items-center gap-2">
             <AppTools compact privacy={privacy} onPrivacy={() => setPrivacy((value) => { localStorage.setItem('simonfire.privacy', value ? 'off' : 'on'); return !value })}/>
-            <button onClick={doSync} disabled={isSyncing} aria-label={isSyncing?'Synchronizing portfolio':'Sync portfolio'} className="disabled:cursor-wait disabled:opacity-60 grid h-9 w-9 place-items-center rounded-xl border border-border bg-surface" title="Sync now">
-              <RefreshCw size={14} className={isSyncing ? 'animate-spin' : ''} />
-            </button>
+            <SchwabSyncButton compact />
             <div className="max-[420px]:hidden"><AvatarMenu onReset={handleReset} /></div>
           </div>
         </div>
@@ -290,7 +244,7 @@ export default function Layout() {
 
       <a href="#main-content" className="fixed left-3 top-3 z-[300] -translate-y-20 rounded-lg bg-brand px-3 py-2 text-sm font-semibold text-white focus:translate-y-0">Skip to content</a>
       <main id="main-content" tabIndex={-1} className="mx-auto max-w-[1480px] px-4 py-5 pb-28 sm:px-6 lg:ml-[248px] lg:px-10 lg:py-9 xl:px-12">
-        {(syncing || autoSyncing) && <div className="mb-4 flex items-center gap-2 rounded-xl border border-[#c7a96b]/20 bg-[#c7a96b]/8 px-4 py-2.5 text-xs text-[#dec78f]"><RefreshCw size={13} className="animate-spin" /> Securely refreshing portfolio data…</div>}
+        {(phase === 'syncing') && <div className="mb-4 flex items-center gap-2 rounded-xl border border-[#c7a96b]/20 bg-[#c7a96b]/8 px-4 py-2.5 text-xs text-[#dec78f]"><RefreshCw size={13} className="animate-spin" /> Syncing all Schwab accounts…</div>}
         {basisSources.quantityChanges > 0 && <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#e1c887]/20 bg-[#e1c887]/[.06] px-4 py-2.5 text-xs"><span>{basisSources.quantityChanges} {basisSources.quantityChanges === 1 ? 'holding has a quantity that differs' : 'holdings have quantities that differ'} from their active CSV cost-basis snapshots. Check cost basis before relying on gains.</span><Link to="/data-quality" className="shrink-0 font-semibold text-[#e1c887]">Review</Link></div>}
         {undoLabel && <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#5aa2ff]/20 bg-[#5aa2ff]/8 px-4 py-2.5 text-xs"><span>{undoLabel} completed.</span><button onClick={undoLast} className="font-semibold text-[#7fb5ff]">Undo</button></div>}
         <div className="mb-5 flex items-center justify-between gap-3 lg:contents">

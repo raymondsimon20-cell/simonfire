@@ -9,7 +9,7 @@ export const APP_SEARCH_PAGES = [
   ['FIRE Model', '/fire-model', 'retirement'], ['Reports', '/reports', 'exports'],
   ['Month Close', '/month-close', 'reconciliation'], ['Ledger', '/ledger', 'accounting'],
   ['Data Quality', '/data-quality', 'review errors'], ['Preferences', '/preferences', 'settings'],
-  ['Connections', '/connections', 'sync accounts'],
+  ['Schwab', '/connections', 'connections connect sync accounts import statements'],
 ] as const
 
 export type AppSearchResult = { label: string; detail: string; to: string }

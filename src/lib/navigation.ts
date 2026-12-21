@@ -15,7 +15,7 @@ export const NAVIGATION: {to:string;label:string;group:NavigationGroup;descripti
   {to:'/reports',label:'Reports',group:'Manage',description:'Portfolio reports and exports'},
   {to:'/data-quality',label:'Data Quality',group:'Manage',description:'Sources, imports and reconciliation'},
   {to:'/preferences',label:'Preferences',group:'Manage',description:'Personalize your workspace'},
-  {to:'/connections',label:'Connections',group:'Manage',description:'Connect Schwab or import statements'},
+  {to:'/connections',label:'Schwab',group:'Manage',description:'Sync Schwab and import statements'},
 ]
 export const primaryNavigation = ['/', '/positions', '/transactions', '/protection'].map(to=>NAVIGATION.find(n=>n.to===to)!)
 export function navigationGroup(pathname:string):NavigationGroup|undefined {

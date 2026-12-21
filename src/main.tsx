@@ -3,6 +3,7 @@ import { installChunkRecovery } from './lib/chunk-recovery'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import { StoreProvider } from './lib/store'
+import {SchwabSyncProvider} from './lib/schwab-sync-context'
 import { ToastProvider } from './components/Toast'
 import App from './App'
 import { ConfirmProvider } from './components/ConfirmDialog'
@@ -17,6 +18,6 @@ installChunkRecovery(window, {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ToastProvider><StoreProvider><ConfirmProvider><App /></ConfirmProvider></StoreProvider></ToastProvider>
+    <ToastProvider><StoreProvider><SchwabSyncProvider><ConfirmProvider><App /></ConfirmProvider></SchwabSyncProvider></StoreProvider></ToastProvider>
   </StrictMode>,
 )

@@ -13,7 +13,7 @@ import { useToast } from './Toast'
 
 export function ImportModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { data, scope, applyImport, updateAccountImport, enrichDividendSymbols, applyRealizedPlMatches, applyHistoricalBalances } = useStore()
-  const [broker, setBroker] = useState('Schwab')
+  const broker = 'Schwab'
   const [name, setName] = useState('')
   const [mask, setMask] = useState('')
   const [isMargin, setIsMargin] = useState(false)
@@ -234,7 +234,7 @@ export function ImportModal({ open, onClose }: { open: boolean; onClose: () => v
           {mode !== 'update' && <div>
             <div className="mb-2 text-xs font-semibold tracking-widest text-faint">DEFAULT ACCOUNT (if not in the file)</div>
             <div className="grid grid-cols-2 gap-3">
-              <Input label="Broker" value={broker} onChange={setBroker} />
+              <div className="text-sm"><span className="mb-1 block text-xs text-faint">Broker</span><span className="block py-2">Charles Schwab</span></div>
               <Input label="Account name" value={name} onChange={setName} placeholder="e.g. Raymond" />
               <Input label="Last 3–4 digits" value={mask} onChange={setMask} placeholder="e.g. 391" />
               <label className="flex items-end gap-2 pb-2 text-sm text-muted">

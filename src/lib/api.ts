@@ -55,17 +55,19 @@ export async function loadBackup(id: string): Promise<AppData | null> {
 export const schwabLoginUrl = `${FN}/schwab-login`
 
 export interface SchwabStatus {
+  error?: string
   connected: boolean
   needsReconnect?: boolean
 }
 
 export async function schwabStatus(): Promise<SchwabStatus> {
   try {
-    const r = await fetch(`${FN}/schwab-status`)
-    if (!r.ok) return { connected: false }
-    return (await r.json()) as SchwabStatus
+    const r = await fetch(`${FN}/schwab-status`,{cache:'no-store',signal:AbortSignal.timeout(15000)})
+    if (!r.ok) return { connected: false,error:'unavailable' }
+    const body=await r.json()
+    return typeof body?.connected==='boolean'?body:{connected:false,error:'unavailable'}
   } catch {
-    return { connected: false }
+    return { connected: false,error:'unavailable' }
   }
 }
 
@@ -77,7 +79,7 @@ export interface SyncResult {
 
 export async function schwabSync(): Promise<SyncResult> {
   try {
-    const r = await fetch(`${FN}/schwab-sync`)
+    const r = await fetch(`${FN}/schwab-sync`,{cache:'no-store',signal:AbortSignal.timeout(120000)})
     const d = await r.json().catch(() => ({ ok: false, error: 'bad_response' }))
     if (!d.ok) return { ok: false, error: d.error || `HTTP ${r.status}` }
     return {
@@ -99,12 +101,11 @@ export async function schwabSync(): Promise<SyncResult> {
   }
 }
 
-export async function schwabDisconnect(): Promise<void> {
+export async function schwabDisconnect(): Promise<boolean> {
   try {
-    await fetch(`${FN}/schwab-disconnect`, { method: 'POST' })
-  } catch {
-    /* ignore */
-  }
+    const response=await fetch(`${FN}/schwab-disconnect`,{method:'POST',signal:AbortSignal.timeout(15000)})
+    return response.ok&&(await response.json()).ok===true
+  } catch {return false}
 }
 
 export interface EquityOrder {

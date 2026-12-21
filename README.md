@@ -4,6 +4,8 @@ SimonFIRE is a personal portfolio, income, and allocation tracker for Schwab acc
 
 ## Everyday use and responsiveness
 
+Schwab is the sole live brokerage. One shared **Sync Schwab** action refreshes all authorized accounts, with consistent progress and reconnect status across screens. Concurrent clicks join the same request; disconnected sync never changes saved prices. PDF and CSV imports remain available for historical records.
+
 Desktop navigation groups pages into Portfolio, Activity, Plan, and Manage. On phones, Today, Positions, Transactions, and Protection stay in the bottom bar; More opens every page with a short description. Search (Ctrl/⌘K or `/`) searches the selected account’s complete history and opens the exact holding or transaction. It performs no record scan while closed or with a blank query.
 
 Today puts current balances first, offers a next step, and loads income reconciliation and statement imports when opened. Position searches reuse calculated holding metrics. Transactions mount only the active desktop/mobile layout and start with 200 records; Load more adds 200. Bulk review and CSV exports still cover all matching records, including unloaded rows. A selected account also filters Today’s account cards.

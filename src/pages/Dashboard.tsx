@@ -11,12 +11,10 @@ import {
   ArrowUpRight,
   Building2,
   ChevronRight,
-  RefreshCw,
   Briefcase,
 } from 'lucide-react'
 import { useStore, useScoped } from '../lib/store'
 import { portfolioSummary, positionMetrics } from '../lib/calc'
-import { schwabStatus, schwabSync } from '../lib/api'
 import { usd, pct, intfmt, relTime, posNeg, shortDate } from '../lib/format'
 import { Badge } from '../components/ui'
 import { PositionDrawer } from '../components/PositionDrawer'
@@ -26,41 +24,16 @@ import clsx from 'clsx'
 import { BucketBadge } from '../components/HoldingCell'
 import { bucketOf } from '../lib/buckets'
 import { BUCKETS, BUCKET_COLOR } from '../lib/buckets'
-import { useToast } from '../components/Toast'
 import { PlanHealth } from '../components/PlanHealth'
 import { SyncChanges } from '../components/SyncChanges'
 import { DataReconciliation } from '../components/DataReconciliation'
 
 export default function Dashboard() {
-  const { data, applyImport, syncAll } = useStore()
+  const { data } = useStore()
   const { positions, transactions, lastSyncAt, scope } = useScoped()
   const navigate = useNavigate()
   const [selectedPos, setSelectedPos] = useState<Position | null>(null)
   const [selectedTxn, setSelectedTxn] = useState<Transaction | null>(null)
-  const [syncing, setSyncing] = useState(false)
-  const { push } = useToast()
-
-  const syncNow = async () => {
-    if(syncing)return
-    setSyncing(true)
-    try {
-      const st = await schwabStatus()
-      if (st.connected) {
-        const r = await schwabSync()
-        if (r.ok && r.payload) { applyImport(r.payload, 'replace', 'live'); push('Account synchronized', 'success') }
-        else { push('Sync failed', 'error', r.error || 'Your data was not changed'); return }
-      } else if(data.source==='sample') {
-        syncAll(); push('Sample prices refreshed', 'info')
-      } else {
-        push('Reconnect Schwab to sync', 'error', 'Your saved portfolio is unchanged. Open Connections to reconnect.')
-      }
-    } catch {
-      push('Sync unavailable', 'error', 'Your saved portfolio is unchanged. Please try again.')
-    } finally {
-      setSyncing(false)
-    }
-  }
-
   // Top positions (by market value) across the current scope.
   const topPositions = useMemo(() => {
     const rows = positions.map((p) => ({ p, m: positionMetrics(p, transactions) }))
@@ -108,8 +81,6 @@ export default function Dashboard() {
             positions={data.positions}
             transactions={data.transactions}
             lastSyncAt={data.lastSyncAt}
-            syncing={syncing}
-            onSync={syncNow}
             onOpen={() => {
               navigate(`/account/${a.id}`)
             }}
@@ -233,16 +204,12 @@ function AccountCard({
   positions,
   transactions,
   lastSyncAt,
-  syncing,
-  onSync,
   onOpen,
 }: {
   account: Account
   positions: Position[]
   transactions: Transaction[]
   lastSyncAt: string
-  syncing: boolean
-  onSync: () => void
   onOpen: () => void
 }) {
   const acctPositions = positions.filter((p) => p.accountId === account.id)
@@ -311,16 +278,6 @@ function AccountCard({
           </span>
         </div>
         <div className="flex items-center gap-1.5 text-faint">
-          <button
-            onClick={(e) => {
-              e.stopPropagation()
-              onSync()
-            }}
-            title="Sync account"
-            className="grid h-7 w-7 place-items-center rounded-md hover:bg-surface-2 hover:text-ink"
-          >
-            <RefreshCw size={14} className={syncing ? 'animate-spin' : ''} />
-          </button>
           <ChevronRight size={16} className="transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
         </div>
       </div>

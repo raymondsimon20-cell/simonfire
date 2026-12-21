@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.protection.test.json","compilerOptions":{"jsx":"react-jsx","outDir":"/tmp/simonfire-schwab-sync-tests"},"include":["test-schwab-sync.ts"]}

@@ -1,4 +1,4 @@
-import { DEFAULT_SURVIVAL, buildSurvivalReport, simulateSurvival, survivalEvidence, type SurvivalSettings, type SurvivalBroker, type StrategyResult } from './margin-survival'
+import { DEFAULT_SURVIVAL, buildSurvivalReport, survivalStrategyScore, simulateSurvival, survivalEvidence, type SurvivalSettings, type SurvivalBroker, type StrategyResult } from './margin-survival'
 import type { HedgeRoll, Position } from './types'
 import { isActiveProtectivePut, putPlanMatchesContract } from './hedge'
 export const PROTECTION_FLOOR = 0.5
@@ -8,6 +8,7 @@ export interface HoldingRisk {
   source?: string; maintenanceSource?: string
 }
 export interface ProtectionQuote {
+  optionMarginTreatment?: string | null
   symbol: string; expiration: string; strike: number; ask: number | null; bid: number | null
   multiplier?: number | null; openInterest?: number | null; volume?: number | null
   quoteTime?: number | null; volatility?: number | null; delta?:number|null; gamma?:number|null; theta?:number|null; vega?:number|null
@@ -77,6 +78,19 @@ export function protectionEntry(input:ProtectionInput,quote:ProtectionQuote,cont
   const p=path.points.find(p=>p.phase==='Replacement filled')??path.points[0]
   return {gross:p.gross,debt:p.debt,equity:p.equity,equityPct:p.equityPct,floorGap:Math.max(0,p.gross*(input.survivalSettings?.floorPct??50)/100-p.equity),maintenanceGap:p.maintenanceExcess==null?null:Math.max(0,-p.maintenanceExcess)}
 }
+function candidateStress(input:ProtectionInput,result:StrategyResult){
+  return PROTECTION_SHOCKS.map(declinePct=>{
+      const path=result.scenarios.find(p=>p.id===`crash-${declinePct}`)!,point=path.points.at(-1)!
+      const fees=result.fees??0,premium=result.hedgeCost-fees,closeCredit=result.hedgeCost-result.netDebit
+      return {declinePct,portfolioLoss:input.positions.filter(p=>!p.isOption).reduce((sum,p)=>sum+Math.min(p.shares*p.lastPrice,p.shares*p.lastPrice*(input.risks[riskKey(p)]?.beta??1)*declinePct/100),0),putChange:point.hedgeValue-input.positions.filter(p=>p.isOption&&p.id!==input.closePositionId).reduce((sum,p)=>sum+p.shares*p.lastPrice,0),newPayoff:point.hedgeValue,premium,closeCredit,fees,netDebit:premium+fees-closeCredit,financing:point.interest,gross:point.gross,debt:point.debt,equity:point.equity,equityPct:point.equityPct,floorGap:Math.max(0,...path.points.map(p=>p.gross*(input.survivalSettings?.floorPct??50)/100-p.equity)),maintenanceGap:path.minExcess==null?null:path.maxDeficiency,omitted:path.minExcess==null?['Maintenance evidence incomplete']:[] as string[],lossFromToday:input.gross-input.debt-point.equity}
+    })
+}
+/** Resolve against current inventory so a sync cannot strand a roll on an old ID. */
+export function selectProtectionToRoll(positions:Position[],today:string,preferred='auto') {
+  if(preferred==='')return undefined
+  const held=positions.filter(p=>isActiveProtectivePut(p,today)&&p.underlying==='QQQ'&&Number.isSafeInteger(p.shares))
+  return preferred==='auto'?held.sort((a,b)=>(a.expiration??'').localeCompare(b.expiration??'')||a.id.localeCompare(b.id))[0]:held.find(p=>p.id===preferred||`symbol:${p.symbol.replace(/\s/g,'').toUpperCase()}`===preferred)
+}
 export function rankPortfolioProtection(input: ProtectionInput) {
   const report=buildSurvivalReport(input,input.survivalSettings,input.broker)
   const hold=protectionStress(input)
@@ -84,19 +98,16 @@ export function rankPortfolioProtection(input: ProtectionInput) {
     const quote=input.quotes.find(q=>r.id.startsWith(`roll-${q.symbol}-`))
     const contracts=Number(r.id.slice(r.id.lastIndexOf('-')+1))
     if(!quote||!Number.isSafeInteger(contracts))return []
-    const stress=PROTECTION_SHOCKS.map(declinePct=>{
-      const path=r.scenarios.find(p=>p.id===`crash-${declinePct}`)!,point=path.points.at(-1)!
-      const fees=r.fees??0,premium=r.hedgeCost-fees,closeCredit=r.hedgeCost-r.netDebit
-      return {declinePct,portfolioLoss:0,putChange:0,newPayoff:point.hedgeValue,premium,closeCredit,fees,netDebit:premium+fees-closeCredit,financing:point.interest,gross:point.gross,debt:point.debt,equity:point.equity,equityPct:point.equityPct,floorGap:Math.max(0,...path.points.map(p=>p.gross*(input.survivalSettings?.floorPct??50)/100-p.equity)),maintenanceGap:path.minExcess==null?null:path.maxDeficiency,omitted:[] as string[],lossFromToday:input.gross-input.debt-point.equity}
-    })
+    const stress=candidateStress(input,r)
     const entry=survivalEntry(input,r)
     const worstGap=Math.max(...stress.map(p=>p.floorGap+(p.maintenanceGap??0)))
-    return [{quote,contracts,stress,entry,worstGap,debit:r.hedgeCost,withinBudget:r.hedgeCost<=input.budget,meetsFloor:r.qualifies,score:r.maxDeficiency*1e6+worstGap*1e3+r.financing+Math.max(0,r.netDebit),survival:r}]
+    return [{quote,contracts,stress,entry,worstGap,debit:r.hedgeCost,withinBudget:r.hedgeCost<=input.budget,meetsFloor:r.qualifies,score:survivalStrategyScore(r,input,input.survivalSettings),survival:r}]
   }).sort((a,b)=>Number(b.meetsFloor)-Number(a.meetsFloor)||a.score-b.score)
   const holdMeetsFloor=report.strategies[0].qualifies
   const recommended=report.recommended
   const recommendation=recommended?.id.startsWith('roll-')?candidates.find(c=>c.survival.id===recommended.id)??null:null
-  return {hold,holdMeetsFloor,candidates,missing:report.missing,ready:report.missing.length===0,recommendation,survival:report}
+  const bestProtection=candidates.find(candidate=>candidate.meetsFloor&&candidate.withinBudget)??null
+  return {hold,holdMeetsFloor,candidates,bestProtection,missing:report.missing,ready:report.missing.length===0,recommendation,survival:report}
 }
 
 export interface ProtectionAiScenario {
@@ -116,7 +127,7 @@ export interface ProtectionAiEvidence {
 export function protectionAiEvidence(input: ProtectionInput, balancesConfirmed: boolean, selection?: {symbol:string;contracts:number}, evaluated?: ReturnType<typeof rankPortfolioProtection>, chosen?: ReturnType<typeof protectionChoice>): ProtectionAiEvidence {
   const ranking = evaluated ?? rankPortfolioProtection(input)
   const scenario = (s: ReturnType<typeof protectionStress>[number]): ProtectionAiScenario => ({declinePct:s.declinePct,equity:s.equity,equityPct:s.equityPct,floorGap:s.floorGap,maintenanceGap:s.maintenanceGap,premium:s.premium,closeCredit:s.closeCredit,fees:s.fees,financing:s.financing})
-  const candidate = selection ? chosen ?? protectionChoice(input,selection) : ranking.recommendation ?? ranking.candidates[0]
+  const candidate = selection ? chosen ?? protectionChoice(input,selection) : ranking.recommendation ?? ranking.bestProtection ?? ranking.candidates[0]
   const age=(input.now??Date.now())-Date.parse(input.quoteFetchedAt??'')
   const contractAge=candidate?(input.now??Date.now())-(candidate.quote.quoteTime??NaN):0
   return {...(selection ? {userDirected:true} : {}),quoteCurrent:Number.isFinite(age)&&age>=0&&age<=5*60000&&Number.isFinite(contractAge)&&contractAge>=0&&contractAge<=300000&&input.delayed===false,targetEquityPct:input.survivalSettings?.floorPct??50,horizonDays:ranking.survival.strategies[0].scenarios[0].points.at(-1)!.day,survival:{minimumExcess:ranking.survival.strategies[0].minExcess,maximumDeficiency:ranking.survival.strategies[0].maxDeficiency,firstDeficiency:ranking.survival.strategies[0].firstDeficiency,scenarioCount:ranking.survival.strategies[0].scenarios.length,policy:ranking.survival.policy},ratePct:input.ratePct,evidenceComplete:ranking.ready && balancesConfirmed,missingCount:ranking.missing.length + Number(!balancesConfirmed),quoteFetchedAt:input.quoteFetchedAt ?? '',hold:ranking.hold.map(scenario),candidate:candidate ? {meetsTargets:candidate.meetsFloor,withinBudget:candidate.withinBudget,entryEquityPct:candidate.entry.equityPct,entryFloorGap:candidate.entry.floorGap,action:input.closePositionId?'ROLL':'ADD',strike:candidate.quote.strike,expiration:candidate.quote.expiration,contracts:candidate.contracts,stress:candidate.stress.map(scenario)} : null}
@@ -136,7 +147,7 @@ export function protectionChoice(input: ProtectionInput, selection: {symbol:stri
   if(!quote)return null
   const report=buildSurvivalReport(input,input.survivalSettings,input.broker,[{id:'manual-choice',label:'Your selected hedge',quote,contracts:selection.contracts,closeContracts:input.positions.find(p=>p.id===input.closePositionId)?.shares??0}])
   const survival=report.strategies.find(r=>r.id==='manual-choice')!
-  const stress=protectionStress(input,{quote,contracts:selection.contracts})
+  const stress=candidateStress(input,survival)
   const entry=survivalEntry(input,survival)
   const worstGap=Math.max(survival.maxDeficiency,...survival.scenarios.flatMap(path=>path.points.map(p=>Math.max(0,p.gross*(input.survivalSettings?.floorPct??50)/100-p.equity))))
   return {quote,contracts:selection.contracts,stress,entry,worstGap,debit:survival.hedgeCost,withinBudget:survival.hedgeCost<=input.budget&&selection.contracts<=(input.maxContracts??30),meetsFloor:survival.qualifies,survival}
@@ -152,7 +163,7 @@ export function buildProtectionOrderDraft(input: ProtectionInput, selection: {sy
   if(!Number.isFinite(age)||age < -60000||age>5*60000||input.delayed!==false)return null
   if(survivalEvidence(input,input.survivalSettings,input.broker).length)return null
   const ranking=mode==='model'?rankPortfolioProtection(input):null
-  if(ranking&&(!ranking.ready||ranking.holdMeetsFloor))return null
+  if(ranking&&!ranking.ready)return null
   const candidate=ranking?ranking.candidates.find(c=>c.quote.symbol===selection.symbol&&c.contracts===selection.contracts):protectionChoice(input,selection)
   if(!candidate||(mode==='model'&&(!candidate.meetsFloor||!candidate.withinBudget)))return null
   const contractAge=(input.now??Date.now())-(candidate.quote.quoteTime??NaN)

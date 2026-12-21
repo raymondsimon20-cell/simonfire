@@ -259,6 +259,10 @@ export function survivalEvidence(input:ProtectionInput,partial:Partial<SurvivalS
   if(finite(broker.marginEquity)&&Math.abs(broker.marginEquity-(input.gross-input.debt))>.01)missing.push('Broker margin equity differs from model net equity; future margin-equity treatment unverified')
   return [...new Set(missing)]
 }
+export function survivalStrategyScore(result:StrategyResult,input:ProtectionInput,partial:Partial<SurvivalSettings>={}) {
+  const s=settingsFor(partial)
+  return result.maxDeficiency*s.riskWeights.deficiency*1e6+Math.max(0,s.maintenanceCushion-(result.minExcess??-1e6))*1e3+Math.max(0,Math.max(90,input.horizonDays)-result.coverageDays)*s.riskWeights.uncovered+result.financing*s.riskWeights.financing+Math.max(0,result.netDebit)*s.riskWeights.cost
+}
 export function buildSurvivalReport(input:ProtectionInput,partial:Partial<SurvivalSettings>={},broker:SurvivalBroker={},extraStrategies:SurvivalStrategy[]=[]):SurvivalReport {
   const s=settingsFor(partial),missing=survivalEvidence(input,s,broker)
   if(!finite(dateMs(input.today)))throw new Error('Valid simulation date required')
@@ -266,32 +270,95 @@ export function buildSurvivalReport(input:ProtectionInput,partial:Partial<Surviv
   const simulationSettings={...s,minimumDays:horizon}
   const held=input.closePositionId?input.positions.find(p=>p.id===input.closePositionId&&p.isOption):undefined
   const cashTargets=[50,55,60].map(target=>({target,cash:cashToEquity(input.gross,input.debt,target/100)}))
-  const base:SurvivalStrategy[]=[{id:'hold',label:'Hold existing protection'}]
+  const activeOptions=input.positions.some(p=>p.isOption&&p.shares>0&&!!p.expiration&&dte(p.expiration,input.today)>0)
+  const base:SurvivalStrategy[]=[{id:'hold',label:activeOptions?'Hold existing protection':'Keep portfolio without new protection'}]
   if(held&&held.shares>1)base.push({id:'partial',label:'Realize one contract; retain remaining',closeContracts:1})
   const quotes=input.quotes.filter(q=>quoteIssues(q,input).length===0&&q.expiration>(held?.expiration??input.today)&&dte(q.expiration,input.today)>=Math.max(input.horizonDays,s.minimumDays))
   // Full paths for the best liquid candidates; hard safety constraints, not
   // premium released, determine the final ranking. Bound workload on the UI.
   const shortlist=quotes.sort((a,b)=>Math.abs(dte(a.expiration,input.today)-Math.max(90,input.horizonDays))-Math.abs(dte(b.expiration,input.today)-Math.max(90,input.horizonDays)))
   const unique=new Map<string,ProtectionQuote>();for(const q of shortlist)if(!unique.has(`${q.expiration}|${q.strike}`))unique.set(`${q.expiration}|${q.strike}`,q)
-  // Bounded search: four distinct maturities and two strikes nearest spot each.
-  // This is a representative candidate set, not an exhaustive optimizer.
+  // Cheap stress estimates choose representatives only. Full daily paths below
+  // remain authoritative for evidence, financing, maintenance and execution gaps.
+  const cap=Math.floor(bounded(input.maxContracts,30,0,30))
+  const fee=bounded(input.feePerContract,0,0,1e6),slippage=1+s.slippagePct/100
+  const stocks=input.positions.filter(p=>!p.isOption)
+  const exposure=Math.max(0,stocks.reduce((sum,p)=>sum+p.shares*p.lastPrice*bounded(input.risks[key(p)]?.beta,1,-8,8),0))
+  const options=input.positions.filter(p=>p.isOption&&p.shares>0)
+  const optionMarks=options.reduce((sum,p)=>sum+p.shares*p.lastPrice,0)
+  const old=held?input.quotes.find(q=>same(q.symbol,held.symbol)):undefined
+  const closeCredit=held&&old&&quoteIssues(old,input).length===0?held.shares*old.bid!*100*(1-s.slippagePct/100):0
+  const closeFees=(held?.shares??0)*fee
+  const floor=policyValid(s)?s.floorPct/100:DEFAULT_SURVIVAL.floorPct/100
+  const estimates=(q:ProtectionQuote)=>{
+    // Count only supported, unclosed puts that last through this maturity.
+    const retained=options.filter(p=>p.id!==held?.id&&p.underlying==='QQQ'&&p.optionType==='Put'&&finite(p.strike)&&p.expiration!>=q.expiration&&Number.isSafeInteger(p.shares))
+    const retainedNotional=retained.reduce((sum,p)=>sum+p.shares*input.qqqPrice*100,0)
+    const unit=q.ask!*100*slippage+fee
+    const affordable=Math.max(0,Math.min(cap,Math.floor((input.budget-closeFees)/unit)))
+    let lossNeed=0,floorNeed=0,lossGap=0,floorGap=0
+    for(const shock of [.1,.2,.4]){
+      const loss=stocks.reduce((sum,p)=>sum+p.shares*p.lastPrice*(1-Math.max(0,1-bounded(input.risks[key(p)]?.beta,1,-8,8)*shock)),0)
+      const payoff=Math.max(0,q.strike-input.qqqPrice*(1-shock))*100
+      const retainedPayoff=retained.reduce((sum,p)=>sum+Math.max(0,p.strike!-input.qqqPrice*(1-shock))*100*p.shares,0)
+      const lossTarget=Math.max(0,loss+optionMarks-retainedPayoff-closeCredit+closeFees)
+      const floorTarget=Math.max(0,input.debt/(1-floor)-input.gross+loss+optionMarks-retainedPayoff-(closeCredit-closeFees)/(1-floor))
+      const needed=(target:number,gain:number)=>target<=0?0:gain>0?Math.ceil(target/gain):cap+1
+      lossNeed=Math.max(lossNeed,needed(lossTarget,payoff-unit))
+      floorNeed=Math.max(floorNeed,needed(floorTarget,payoff-unit/(1-floor)))
+      lossGap=Math.max(lossGap,lossTarget-affordable*Math.max(0,payoff-unit))
+      floorGap=Math.max(floorGap,floorTarget-affordable*Math.max(0,payoff-unit/(1-floor)))
+    }
+    return {unit,affordable,notional:Math.ceil(Math.max(0,exposure-retainedNotional)/(input.qqqPrice*100)),lossNeed,floorNeed,
+      lossScore:lossGap+Math.min(cap,lossNeed)*unit*.001,floorScore:floorGap+Math.min(cap,floorNeed)*unit*.001}
+  }
   const distinct=[...unique.values()],expirations=[...new Set(distinct.map(q=>q.expiration))]
   const maturities:string[]=[]
   for(const target of [Math.max(90,input.horizonDays,s.minimumDays),180,270,365]){
     const next=expirations.filter(e=>!maturities.includes(e)).sort((a,b)=>Math.abs(dte(a,input.today)-target)-Math.abs(dte(b,input.today)-target)||a.localeCompare(b))[0]
     if(next)maturities.push(next)
   }
-  const available=maturities.flatMap(expiration=>distinct.filter(q=>q.expiration===expiration).sort((a,b)=>Math.abs(a.strike-input.qqqPrice)-Math.abs(b.strike-input.qqqPrice)||a.ask!-a.bid!-(b.ask!-b.bid!)).slice(0,2))
-  for(const q of available)for(const contracts of [...new Set([1,2,Math.min(input.maxContracts??30,Math.max(1,Math.ceil(input.gross/(input.qqqPrice*100))))])].filter(n=>Number.isSafeInteger(n)&&n>0&&n<=Math.min(30,input.maxContracts??30)))base.push({id:`roll-${q.symbol}-${contracts}`,label:`${held?'Roll':'Buy'} ${contracts} × $${q.strike} · ${q.expiration}`,closeContracts:held?.shares??0,quote:q,contracts})
+  const estimated=new Map(distinct.map(q=>[q,estimates(q)]))
+  const available=maturities.flatMap(expiration=>{
+    const chain=distinct.filter(q=>q.expiration===expiration)
+    const selected:ProtectionQuote[]=[]
+    // One near spot, one loss-protection and one equity-floor representative.
+    for(const score of [(q:ProtectionQuote)=>Math.abs(q.strike-input.qqqPrice),(q:ProtectionQuote)=>estimated.get(q)!.lossScore,(q:ProtectionQuote)=>estimated.get(q)!.floorScore]){
+      const next=chain.filter(q=>!selected.includes(q)).sort((a,b)=>score(a)-score(b)||(a.ask!-a.bid!)-(b.ask!-b.bid!)||a.strike-b.strike||a.symbol.localeCompare(b.symbol))[0]
+      if(next)selected.push(next)
+    }
+    return selected
+  })
+  // At most 4 maturities × 3 strikes × 3 quantities = 36 rolls (41
+  // built-in strategies including partial/combined). Caller extras are separate.
+  for(const q of available){
+    const e=estimated.get(q)!
+    // Preserve small orders and spend the third path on the current protection
+    // need: equity-floor shortfall first, otherwise uncovered beta exposure.
+    // The loss estimate also drives strike selection and sizes zero-net-beta
+    // portfolios with nonlinear/clipped stress losses. Do not simulate every
+    // sizing boundary: full path results retain all qualification checks.
+    const need=e.floorNeed>0?e.floorNeed:e.notional>0?e.notional:e.lossNeed
+    const representative=Math.min(cap,e.affordable,Math.max(1,need))
+    const quantities=[1,2,representative]
+    for(const contracts of [...new Set(quantities.map(n=>Math.min(cap,Math.max(1,n))))].filter(n=>Number.isSafeInteger(n)&&n>0&&n<=cap))
+      base.push({id:`roll-${q.symbol}-${contracts}`,label:`${held?'Roll':'Buy'} ${contracts} × $${q.strike} · ${q.expiration}`,closeContracts:held?.shares??0,quote:q,contracts})
+  }
   const saleTarget=Math.min(input.debt,Math.max(0,input.gross-(input.gross-input.debt)/.6))
   base.push({id:'delever',label:'Sell assets to target 60% equity',saleAmount:saleTarget},{id:'deposit',label:'Deposit cash to target 60% equity',deposit:cashTargets[2].cash})
-  if(available[0])base.push({id:'combined',label:'One put + debt reduction',saleAmount:saleTarget,quote:available[0],contracts:1,closeContracts:held?.shares??0})
+  if(available[0]&&cap>=1)base.push({id:'combined',label:'One put + debt reduction',saleAmount:saleTarget,quote:available[0],contracts:1,closeContracts:held?.shares??0})
   base.push(...extraStrategies)
   const expirationDays=[...input.positions.filter(p=>p.isOption&&p.expiration).map(p=>dte(p.expiration!,input.today)+1),...base.flatMap(strategy=>strategy.quote?[dte(strategy.quote.expiration,input.today)+1]:[])]
   const shockDays=[45,60,90,horizon,...expirationDays].filter(day=>finite(day)&&day>1&&day<=horizon)
   const scenarios=survivalScenarios(simulationSettings,shockDays)
+  const hasOptionInventory=input.positions.some(p=>p.isOption&&p.shares!==0)
   const results=base.map((strategy):StrategyResult=>{
-    const paths=scenarios.map(scenario=>simulateSurvival(input,strategy,scenario,simulationSettings,broker)),first=paths[0].points.find(p=>p.phase==='Replacement filled')??paths[0].points[0]
+    // Explicit contract metadata can verify a first purchase only. It cannot
+    // establish maintenance treatment for any existing option inventory.
+    const quoteVerified=!hasOptionInventory&&!!strategy.quote&&['FULLY_FUNDED','FULL_VALUE','full-value'].includes(strategy.quote.optionMarginTreatment??'')
+    const candidateSettings=quoteVerified?{...simulationSettings,optionMaintenance:'full-value' as const}:simulationSettings
+    const maintenanceVerified=quoteVerified||(broker.optionMaintenanceVerified===true&&s.optionMaintenance!=='unknown')
+    const paths=scenarios.map(scenario=>simulateSurvival(input,strategy,scenario,candidateSettings,broker)),first=paths[0].points.find(p=>p.phase==='Replacement filled')??paths[0].points[0]
     const old=held?input.quotes.find(q=>same(q.symbol,held.symbol)):undefined
     const credit=(strategy.closeContracts??0)*(old?.bid??0)*100*(1-s.slippagePct/100),cost=(strategy.quote?.ask??0)*100*(strategy.contracts??0)*(1+s.slippagePct/100),fees=((strategy.contracts??0)+(strategy.closeContracts??0))*input.feePerContract
     const minExcess=paths.every(p=>p.minExcess!=null)?Math.min(...paths.map(p=>p.minExcess!)):null
@@ -305,7 +372,7 @@ export function buildSurvivalReport(input:ProtectionInput,partial:Partial<Surviv
     if(strategy.quote&&impliedPutVol(input.qqqPrice,strategy.quote.strike,dte(strategy.quote.expiration,input.today)/365,(strategy.quote.ask!+strategy.quote.bid!)/2,s.riskFreeRate)==null)failures.push('Replacement quote cannot be calibrated')
     if(strategy.quote){
       failures.push(...quoteIssues(strategy.quote,input))
-      if(broker.optionMaintenanceVerified!==true||s.optionMaintenance==='unknown')failures.push('Replacement option maintenance treatment unverified')
+      if(!maintenanceVerified)failures.push('Replacement option maintenance treatment unverified')
       if(!Number.isSafeInteger(strategy.contracts)||strategy.contracts!<=0||strategy.contracts!>Math.min(30,input.maxContracts??30))failures.push('Invalid replacement contract quantity or contract limit exceeded')
       if(dte(strategy.quote.expiration,input.today)<Math.max(input.horizonDays,s.minimumDays))failures.push('Replacement expires before required protection duration')
     }else if(strategy.contracts!=null)failures.push('Replacement quote required for contract quantity')
@@ -315,8 +382,8 @@ export function buildSurvivalReport(input:ProtectionInput,partial:Partial<Surviv
     const expiry=Math.max(0,...paths[0].points.filter(p=>p.hedgeValue>0).map(p=>p.day))
     return {id:strategy.id,label:strategy.label,netDebit:cost+fees-credit,postDebt:first.debt,postEquityPct:first.equityPct,immediateExcess:paths.every(path=>path.points.filter(p=>p.day<=first.day).every(p=>p.maintenanceExcess!=null))?Math.min(...paths.flatMap(path=>path.points.filter(p=>p.day<=first.day).map(p=>p.maintenanceExcess!))):null,minExcess,maxDeficiency,firstDeficiency:paths.map(p=>p.firstDeficiency).filter((d):d is string=>!!d).sort()[0]??null,financing:Math.max(...paths.map(p=>p.points.at(-1)!.interest)),hedgeCost:cost+fees,coverageDays:expiry,qualifies:failures.length===0,failures,scenarios:paths,deleveraging:paths.every(p=>p.deleveraging!=null)?Math.max(...paths.map(p=>p.deleveraging!)):null,...(strategy.quote?{trade:{symbol:strategy.quote.symbol,contracts:strategy.contracts??0}}:{}),executionGapDays:strategy.quote&&(strategy.closeContracts??0)>0?Math.max(1,s.closeGapDays):0,fees}
   })
-  const hold=results[0],score=(r:StrategyResult)=>r.maxDeficiency*s.riskWeights.deficiency*1e6+Math.max(0,s.maintenanceCushion-(r.minExcess??-1e6))*1e3+Math.max(0,Math.max(90,input.horizonDays)-r.coverageDays)*s.riskWeights.uncovered+r.financing*s.riskWeights.financing+Math.max(0,r.netDebit)*s.riskWeights.cost
-  const recommended=results.filter(r=>r.qualifies).sort((a,b)=>score(a)-score(b))[0]??null
+  const hold=results[0]
+  const recommended=results.filter(r=>r.qualifies).sort((a,b)=>survivalStrategyScore(a,input,s)-survivalStrategyScore(b,input,s))[0]??null
   const hedgeValue=input.positions.filter(p=>p.isOption).reduce((n,p)=>n+p.shares*p.lastPrice,0),days=input.positions.filter(p=>p.isOption&&p.expiration&&p.shares>0).map(p=>dte(p.expiration!,input.today)),daysToExpiration=days.length?Math.min(...days):null
   const currentEquityPct=input.gross>0?(input.gross-input.debt)/input.gross*100:0,brokerExcess=finite(broker.maintenanceExcess)?broker.maintenanceExcess:finite(broker.maintenanceRequirement)&&finite(broker.marginEquity)?broker.marginEquity-broker.maintenanceRequirement:null
   const policy=policyState(currentEquityPct,brokerExcess,s.maintenanceCushion,hold.maxDeficiency>.01,s)

@@ -192,6 +192,7 @@ export const schwabOrderStatus = (accountId: string, orderId: string) =>
   orderRequest({ action: 'status', accountId, orderId })
 
 export interface PutQuote {
+  optionMarginTreatment?: string | null
   symbol: string
   expiration: string
   daysToExpiration: number | null
@@ -221,12 +222,13 @@ export interface PutChainResult {
   contracts?: PutQuote[]
 }
 
-export async function schwabPutChain(symbol: string, fromDate?: string, toDate?: string, includeSymbol?: string, strikeCount?: number): Promise<PutChainResult> {
+export async function schwabPutChain(symbol: string, fromDate?: string, toDate?: string, includeSymbol?: string, strikeCount?: number, includeSymbols?: string[]): Promise<PutChainResult> {
   try {
     const params = new URLSearchParams({ symbol })
     if (fromDate) params.set('fromDate', fromDate)
     if (toDate) params.set('toDate', toDate)
     if (includeSymbol) params.set('includeSymbol', includeSymbol)
+    if (includeSymbols?.length) params.set('includeSymbols', includeSymbols.join(','))
     if (strikeCount) params.set('strikeCount', String(strikeCount))
     const response = await fetch(`${FN}/schwab-options?${params}`)
     return await response.json() as PutChainResult

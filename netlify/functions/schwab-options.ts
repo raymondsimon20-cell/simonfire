@@ -24,10 +24,11 @@ export default async (req: Request) => {
   const fromDate = String(url.searchParams.get('fromDate') ?? '')
   const toDate = String(url.searchParams.get('toDate') ?? '')
   const includeSymbol = String(url.searchParams.get('includeSymbol') ?? '').replace(/\s+/g, '').toUpperCase()
+  const includeSymbols=[...new Set([includeSymbol,...String(url.searchParams.get('includeSymbols')??'').split(',').map(s=>s.replace(/\s+/g,'').toUpperCase())].filter(Boolean))]
   const requestedStrikeCount = Number(url.searchParams.get('strikeCount') ?? 24)
   const strikeCount = Number.isSafeInteger(requestedStrikeCount) ? Math.max(1, Math.min(100, requestedStrikeCount)) : 24
   if (!symbolPattern.test(symbol)) return json({ ok: false, error: 'invalid_symbol' }, 400)
-  if (includeSymbol && !optionSymbolPattern.test(includeSymbol)) return json({ ok: false, error: 'invalid_option_symbol' }, 400)
+  if (includeSymbols.length>20||includeSymbols.some(value=>!optionSymbolPattern.test(value)||value.slice(0,-15)!==symbol)) return json({ ok: false, error: 'invalid_option_symbol' }, 400)
   if ((fromDate && !datePattern.test(fromDate)) || (toDate && !datePattern.test(toDate)))
     return json({ ok: false, error: 'invalid_date' }, 400)
 
@@ -72,19 +73,22 @@ export default async (req: Request) => {
           volume: finite(row.totalVolume),
           quoteTime: finite(row.quoteTimeInLong),
           multiplier: multiplier(row.multiplier),
+          optionMarginTreatment: typeof row.optionMarginTreatment==='string'?row.optionMarginTreatment:null,
         })
       }
     }
     // strikeCount intentionally keeps the replacement chain compact, but a held
     // contract may sit outside those strikes. Fetch that exact OSI symbol so a
     // valid live position can always supply its close bid during a roll.
-    if (includeSymbol && !contracts.some((contract) => String(contract.symbol).replace(/\s+/g, '').toUpperCase() === includeSymbol)) {
-      const quoteParams = new URLSearchParams({ symbols: includeSymbol, fields: 'quote,reference' })
+    const missingSymbols=includeSymbols.filter(symbol=>!contracts.some(contract=>String(contract.symbol).replace(/\s+/g,'').toUpperCase()===symbol))
+    if (missingSymbols.length) {
+      const quoteParams = new URLSearchParams({ symbols: missingSymbols.join(','), fields: 'quote,reference' })
       const quoteResponse = await fetch(`${MARKET_BASE}/quotes?${quoteParams}`, {
         headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
       })
       if (quoteResponse.ok) {
         const quoteBody: any = await quoteResponse.json()
+        for(const includeSymbol of missingSymbols){
         const item = Object.entries(quoteBody).find(([key]) => key.replace(/\s+/g, '').toUpperCase() === includeSymbol)?.[1] as any
         if (!item || String(item.symbol ?? includeSymbol).replace(/\s+/g, '').toUpperCase() !== includeSymbol) throw new Error('Requested option quote missing or mismatched')
         const quote = item?.quote ?? {}
@@ -109,7 +113,9 @@ export default async (req: Request) => {
           volume: finite(quote.totalVolume),
           quoteTime: finite(quote.quoteTime),
           multiplier: multiplier(item?.reference?.multiplier),
+          optionMarginTreatment: typeof item?.reference?.optionMarginTreatment==='string'?item.reference.optionMarginTreatment:null,
         })
+        }
       }
     }
     contracts.sort((a, b) => (a.expiration ?? '').localeCompare(b.expiration ?? '') || (b.strike ?? 0) - (a.strike ?? 0))

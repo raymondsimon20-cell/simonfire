@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert'
-import { buildProtectionOrderDraft, priceRisk, protectionAiEvidence, protectionChoice, protectionStress, rankPortfolioProtection, riskKey } from '../src/lib/portfolio-protection'
+import { buildProtectionOrderDraft, priceRisk, protectionAiEvidence, protectionChoice, protectionStress, rankPortfolioProtection, riskKey, selectProtectionToRoll } from '../src/lib/portfolio-protection'
 import { simulateSurvival } from '../src/lib/margin-survival'
 import type { ProtectionInput } from '../src/lib/portfolio-protection'
 import type { Position } from '../src/lib/types'
@@ -111,6 +111,12 @@ assert.ok(candidate.withinBudget)
 const unverifiedReplacement = rankPortfolioProtection({ ...tradeInput, broker: {} })
 assert.equal(unverifiedReplacement.recommendation, null, 'a replacement requires verified option maintenance even without existing puts')
 assert.ok(unverifiedReplacement.candidates.every(c => !c.meetsFloor))
+const firstTimeInput={...tradeInput,broker:{},survivalSettings:{...tradeInput.survivalSettings,optionMaintenance:'unknown' as const},quotes:tradeInput.quotes.map(q=>({...q,optionMarginTreatment:'FULLY_FUNDED'}))}
+const firstTime=rankPortfolioProtection(firstTimeInput)
+assert.ok(firstTime.bestProtection,'explicit contract treatment enables first-time protection without an existing hedge')
+const firstManual=protectionChoice(firstTimeInput,{symbol:firstTime.bestProtection!.quote.symbol,contracts:firstTime.bestProtection!.contracts})!
+assert.deepEqual(firstManual.stress,firstTime.bestProtection!.stress,'model, manual and AI comparisons share the exact verified candidate paths')
+assert.ok(buildProtectionOrderDraft(firstTimeInput,{symbol:firstTime.bestProtection!.quote.symbol,contracts:firstTime.bestProtection!.contracts},'a',true),'first-time verified ADD reaches linked review without claiming prior option inventory')
 const immediateBreach = rankPortfolioProtection({ ...tradeInput, debt: 49999 })
 assert.ok(immediateBreach.candidates.every(c => c.entry.floorGap > 0 && !c.meetsFloor), 'later payoff cannot excuse an immediate floor breach')
 const selection = { symbol: candidate.quote.symbol, contracts: candidate.contracts }
@@ -127,7 +133,24 @@ assert.equal(buildProtectionOrderDraft(tradeInput, selection, 'a', false), null)
 const safe = rankPortfolioProtection({ ...tradeInput, debt: 0 })
 assert.equal(safe.holdMeetsFloor, true)
 assert.equal(safe.recommendation, null)
-assert.equal(buildProtectionOrderDraft({ ...tradeInput, debt: 0 }, selection, 'a', true), null, 'do not prepare model-directed protection when holding already qualifies')
+assert.ok(safe.bestProtection, 'a qualifying protection choice stays available even when remaining unhedged meets the floor')
+assert.ok(buildProtectionOrderDraft({ ...tradeInput, debt: 0 }, selection, 'a', true), 'the user can review qualifying protection without a forced manual workflow')
+assert.equal(selectProtectionToRoll([], input.today), undefined)
+assert.equal(selectProtectionToRoll([put], input.today)?.id, put.id)
+assert.equal(selectProtectionToRoll([put], input.today, ''), undefined, 'explicit add keeps the held put')
+assert.equal(selectProtectionToRoll([{...put,id:'synced-put'}], input.today, `symbol:${put.symbol.replace(/\s/g,'')}`)?.id, 'synced-put', 'explicit selections follow contract identity across sync IDs')
+assert.equal(selectProtectionToRoll([{...put,id:'different',symbol:'QQQ270115P00500000'}],input.today,'missing-id'),undefined,'a missing explicit choice cannot silently close a different contract')
+const protectedInput={...tradeInput,positions:[stock,put],gross:101000,debt:0,quotes:input.quotes,closePositionId:put.id}
+const protectedSafe=rankPortfolioProtection(protectedInput)
+assert.equal(protectedSafe.holdMeetsFloor,true)
+assert.ok(protectedSafe.bestProtection,'a held hedge does not hide its best qualifying roll')
+const replacement=protectedSafe.bestProtection!
+const linkedRoll=buildProtectionOrderDraft(protectedInput,{symbol:replacement.quote.symbol,contracts:replacement.contracts},'a',true)
+assert.ok(linkedRoll,'best roll is reviewable even when HOLD qualifies')
+assert.equal(linkedRoll.closeOptionSymbol,put.symbol)
+assert.equal(linkedRoll.closeContracts,put.shares)
+assert.equal(linkedRoll.closeLimitCredit,input.quotes[0].bid,'roll credit uses the existing contract bid')
+assert.equal(linkedRoll.optionSymbol,replacement.quote.symbol)
 const unsafe = rankPortfolioProtection({ ...tradeInput, debt: 49000, budget: 0 })
 assert.equal(unsafe.recommendation, null, 'no qualifying hedge must not force a trade')
 assert.ok(unsafe.candidates.every(c => !c.meetsFloor))

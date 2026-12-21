@@ -2,6 +2,10 @@
 
 SimonFIRE is a personal portfolio, income, and allocation tracker for Schwab accounts. It combines live brokerage data, imported accounting records, saved balance history, and review tools to explain portfolio equity, income, spending, and funding.
 
+## Portfolio protection
+
+**Find best protection** evaluates every holding in the selected Schwab account, including historical QQQ exposure, existing puts, debt, financing, maintenance and the equity floor. A best tested protection choice remains visible whether the account is unhedged or HOLD is preferred. Automatic roll selection follows current inventory and picks the next expiring supported put; the review links the existing close leg with the replacement and shows net cost. Each account is evaluated independently. Estimates use the supported QQQ hedge universe and a bounded search, not a guarantee or a search of every market contract. Missing broker evidence remains visible, and all orders require Schwab preview and user confirmation.
+
 ## Everyday use and responsiveness
 
 Schwab is the sole live brokerage. One shared **Sync Schwab** action refreshes all authorized accounts, with consistent progress and reconnect status across screens. Concurrent clicks join the same request; disconnected sync never changes saved prices. PDF and CSV imports remain available for historical records.

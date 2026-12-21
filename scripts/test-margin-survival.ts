@@ -1,5 +1,5 @@
 import { strict as a } from 'node:assert'
-import { simulateSurvival, buildSurvivalReport, cashToEquity, policyState, putValue, survivalEvidence, type SurvivalSettings } from '../src/lib/margin-survival'
+import { simulateSurvival, buildSurvivalReport, cashToEquity, policyState, putValue, survivalEvidence, type SurvivalSettings, survivalStrategyScore } from '../src/lib/margin-survival'
 import type { ProtectionInput } from '../src/lib/portfolio-protection'
 import type { Position } from '../src/lib/types'
 const stock={id:'s',accountId:'a',symbol:'QQQ',shares:200,lastPrice:500} as Position
@@ -46,6 +46,10 @@ const failures:string[]=[]
 function check(name:string, test:()=>void) {try {test();console.log('PASS',name)}catch(error){failures.push(name);console.error(name,error)}}
 const flat={id:'flat',label:'Flat',declinePct:0,kind:'sideways' as const}
 const stocksOnly:ProtectionInput={...input,positions:[stock],gross:100000,debt:20000,quotes:[]}
+check('hold label distinguishes active protection from an unhedged portfolio',()=>{
+  a.equal(buildSurvivalReport(stocksOnly,settings).strategies[0].label,'Keep portfolio without new protection')
+  a.equal(buildSurvivalReport(input,settings).strategies[0].label,'Hold existing protection')
+})
 check('cash targets reconcile even for zero assets and insolvency',()=>{
   for(const [gross,debt] of [[100000,45000],[100000,120000],[0,1000]]) {
     const cash=cashToEquity(gross,debt,.6)
@@ -116,6 +120,31 @@ check('no replacement can qualify with unknown option treatment',()=>{
   const unverified=buildSurvivalReport(stocksOnly,settings,{optionMaintenanceVerified:undefined},[{id:'candidate',label:'Candidate',quote:candidate,contracts:1}])
   a.equal(unverified.strategies.find(s=>s.id==='candidate')!.qualifies,false)
 })
+check('explicit first-buy maintenance metadata authorizes only that candidate conservatively',()=>{
+  const broker={optionMaintenanceVerified:false}
+  const source={...stocksOnly,debt:0,maxContracts:1}
+  for(const optionMarginTreatment of ['FULLY_FUNDED','FULL_VALUE','full-value']){
+    const quote={...candidate,optionMarginTreatment}
+    const report=buildSurvivalReport(source,{...settings,optionMaintenance:'unknown'},broker,[{id:'first-buy',label:'First buy',quote,contracts:1}])
+    const buy=report.strategies.find(s=>s.id==='first-buy')!
+    a.equal(buy.qualifies,true,buy.failures.join('; '))
+    const point=buy.scenarios[0].points[0]
+    a.equal(point.maintenance,30000+candidate.bid*100,'full-value option maintenance is charged')
+    a.equal(broker.optionMaintenanceVerified,false,'quote evidence does not verify the account snapshot')
+  }
+  for(const optionMarginTreatment of [undefined,null,'UNKNOWN','ZERO','fully_funded']){
+    const report=buildSurvivalReport(source,{...settings,optionMaintenance:'unknown'},broker,[{id:'unknown-buy',label:'Unknown',quote:{...candidate,optionMarginTreatment},contracts:1}])
+    const buy=report.strategies.find(s=>s.id==='unknown-buy')!
+    a.equal(buy.qualifies,false)
+    a.ok(buy.failures.includes('Replacement option maintenance treatment unverified'))
+    a.equal(buy.minExcess,null)
+  }
+  const report=buildSurvivalReport(input,{...settings,optionMaintenance:'unknown'},broker,[{id:'held-add',label:'Held add',quote:{...candidate,optionMarginTreatment:'FULL_VALUE'},contracts:1}])
+  const buy=report.strategies.find(s=>s.id==='held-add')!
+  a.equal(buy.qualifies,false)
+  a.ok(buy.failures.includes('Replacement option maintenance treatment unverified'))
+  a.ok(report.missing.some(m=>m.includes('Option-specific broker maintenance')))
+})
 check('one versus two nonmarginable puts follows premium and spread accounting',()=>{
   const portfolio={...stocksOnly,debt:68000}
   const quote={...candidate,bid:10,ask:12}
@@ -172,14 +201,91 @@ check('late crash exposes expired hedge instead of crediting its earlier crash p
   const report=buildSurvivalReport(input,settings,{optionMaintenanceVerified:true})
   for(const day of [12,45,60,90])a.ok(report.strategies[0].scenarios.some(s=>s.id===`late-crash-${day}-40`),`late day ${day}`)
 })
-check('bounded candidates diversify four maturities and nearby strikes',()=>{
+check('bounded candidates diversify maturities and portfolio protection strikes',()=>{
   const expirations=['2027-03-19','2027-06-18','2027-09-17','2027-12-17']
   const quotes=expirations.flatMap(expiration=>[450,490,500,510,550].map(strike=>({...candidate,expiration,strike,symbol:`QQQ${expiration.replace(/-/g,'').slice(2)}P${String(strike*1000).padStart(8,'0')}`})))
   const report=buildSurvivalReport({...stocksOnly,quotes},settings,{optionMaintenanceVerified:true})
   const trades=report.strategies.flatMap(s=>s.trade?[s.trade]:[])
   a.equal(new Set(trades.map(t=>t.symbol.slice(3,9))).size,4)
-  a.equal(new Set(trades.map(t=>t.symbol)).size,8)
-  a.ok(trades.every(t=>Math.abs(Number(t.symbol.slice(-8))/1000-input.qqqPrice)<=10))
+  a.equal(new Set(trades.map(t=>t.symbol)).size,12)
+  a.ok(trades.some(t=>Number(t.symbol.slice(-8))/1000===550),'include stronger protection beyond the two near-ATM strikes')
+  a.ok(report.strategies.length<=100)
+})
+check('dense chains simulate at most 36 rolls and 41 total built-in strategies',()=>{
+  const expirations=['2027-03-19','2027-06-18','2027-09-17','2027-12-17','2028-01-21']
+  const quotes=expirations.flatMap(expiration=>[400,450,490,500,510,550,600].map(strike=>({...candidate,expiration,strike,ask:10+Math.max(0,strike-500),bid:9+Math.max(0,strike-500),symbol:`QQQ${expiration.replace(/-/g,'').slice(2)}P${String(strike*1000).padStart(8,'0')}`})))
+  const report=buildSurvivalReport({...input,positions:[{...stock,shares:1000},put],closePositionId:put.id,gross:502000,debt:260000,budget:100000,quotes:[...input.quotes,...quotes]},settings,{optionMaintenanceVerified:true})
+  const rolls=report.strategies.filter(s=>s.id.startsWith('roll-'))
+  a.equal(rolls.length,36)
+  a.equal(report.strategies.length,41)
+  a.equal(new Set(rolls.map(s=>s.trade!.symbol)).size,12)
+  a.equal(new Set(rolls.map(s=>s.trade!.symbol.slice(3,9))).size,4)
+  for(const symbol of new Set(rolls.map(s=>s.trade!.symbol))){
+    const quantities=rolls.filter(s=>s.trade!.symbol===symbol).map(s=>s.trade!.contracts)
+    a.equal(quantities.length,3)
+    a.ok(quantities.includes(1)&&quantities.includes(2))
+    a.ok(quantities.every(n=>n<=30))
+  }
+})
+check('same gross portfolios size candidates from all holdings beta exposure',()=>{
+  const other={...stock,id:'other',symbol:'OTHER',shares:800}
+  const source={...stocksOnly,positions:[stock,other],gross:500000,budget:100000,maxContracts:30,quotes:[candidate]}
+  const quantities=(beta:number)=>buildSurvivalReport({...source,risks:{...source.risks,'a|OTHER':{...input.risks['a|QQQ'],beta}}},settings,{optionMaintenanceVerified:true}).strategies.filter(s=>s.id.startsWith('roll-')).map(s=>s.trade!.contracts)
+  a.ok(quantities(.5).includes(6),'100k QQQ + 400k at beta .5 requires six notional contracts')
+  a.ok(quantities(2).includes(18),'non-QQQ beta exposure must change quantity with identical gross')
+  a.notDeepEqual(quantities(.5),quantities(2))
+})
+check('quantity search includes budget boundary with slippage and closing fees',()=>{
+  const source={...input,closePositionId:put.id,budget:17000,maxContracts:12,feePerContract:10,quotes:[...input.quotes,candidate]}
+  const report=buildSurvivalReport(source,{...settings,slippagePct:10},{optionMaintenanceVerified:true})
+  const rolls=report.strategies.filter(s=>s.id.startsWith('roll-'))
+  a.ok(rolls.some(s=>s.trade!.contracts===3),'three contracts fit gross purchase budget including fees')
+    for(const n of [1,2])a.ok(rolls.some(s=>s.trade!.contracts===n))
+  a.ok(rolls.every(s=>s.trade!.contracts<=12&&s.executionGapDays===1))
+})
+check('retained active hedges reduce incremental exposure sizing; rolled hedges do not',()=>{
+  const hedge={...put,...candidate,id:'long',shares:4,lastPrice:4900,isOption:true}
+  const source={...stocksOnly,positions:[{...stock,shares:1000},hedge],gross:519600,budget:200000,quotes:[candidate,{...candidate,symbol:'QQQ280121P00500000',expiration:'2028-01-21'}]}
+  const quantities=(closePositionId?:string)=>buildSurvivalReport({...source,closePositionId},settings,{optionMaintenanceVerified:true}).strategies.filter(s=>s.id.startsWith('roll-')).map(s=>s.trade!.contracts)
+  a.ok(quantities().includes(6),'retained four-contract hedge offsets ten-contract exposure')
+  a.ok(quantities('long').includes(10),'closing hedge cannot offset replacement quantity')
+  a.ok(!quantities('long').includes(6),'closed protection is not retained')
+})
+check('equity-floor needs contribute quantities independently of notional exposure',()=>{
+  const source={...stocksOnly,positions:[{...stock,shares:1000}],gross:500000,budget:30000,quotes:[{...candidate,ask:10,bid:9}]}
+  const quantities=(debt:number)=>buildSurvivalReport({...source,debt},settings,{optionMaintenanceVerified:true}).strategies.filter(s=>s.id.startsWith('roll-')).map(s=>s.trade!.contracts)
+  a.ok(quantities(200000).includes(6),'six contracts address the stressed equity floor at lower debt')
+  a.ok(quantities(260000).includes(24),'higher debt needs 24 contracts at the 10% stress floor')
+  a.notDeepEqual(quantities(200000),quantities(260000))
+})
+check('exported strategy score preserves report ranking and configurable weights',()=>{
+  const report=buildSurvivalReport(stocksOnly,settings)
+  const result={...report.strategies[0],maxDeficiency:2,minExcess:100,coverageDays:20,financing:30,netDebit:40}
+  a.equal(survivalStrategyScore(result,{...stocksOnly,horizonDays:120},{maintenanceCushion:150,riskWeights:{deficiency:2,uncovered:3,financing:4,cost:5}}),4050620)
+  a.equal(survivalStrategyScore({...result,minExcess:null,netDebit:-40},stocksOnly,{maintenanceCushion:0}),1002000100)
+  const eligible=report.strategies.filter(s=>s.qualifies).sort((a,b)=>survivalStrategyScore(a,stocksOnly,settings)-survivalStrategyScore(b,stocksOnly,settings))
+  a.equal(report.recommended?.id,eligible[0]?.id)
+})
+check('candidate expansion preserves cross-account, evidence, financing and quote safeguards',()=>{
+  const source={...stocksOnly,quotes:[candidate],ratePct:18,maxContracts:2}
+  const report=buildSurvivalReport(source,settings,{optionMaintenanceVerified:true})
+  const roll=report.strategies.find(s=>s.id.startsWith('roll-')&&s.trade!.contracts===1)!
+  a.ok(roll.financing>report.strategies[0].financing,'borrowed premium incurs financing')
+  a.equal(roll.id,`roll-${candidate.symbol}-1`)
+  for(const blocked of [{...source,accountCount:2},{...source,risks:{}},{...source,delayed:true},{...source,now:input.now!+600000}]){
+    const report=buildSurvivalReport(blocked,settings,{optionMaintenanceVerified:true})
+    if(blocked.delayed||blocked.now!==input.now)a.ok(!report.strategies.some(s=>s.id.startsWith('roll-')))
+    else {a.equal(report.recommended?.id,undefined);a.ok(report.strategies.every(s=>!s.qualifies))}
+  }
+})
+check('small contract limits and duplicate quote chains keep candidate work bounded',()=>{
+  for(const maxContracts of [0,1,2]){
+    const report=buildSurvivalReport({...stocksOnly,maxContracts,quotes:[candidate,candidate]},settings,{optionMaintenanceVerified:true})
+    const trades=report.strategies.flatMap(s=>s.trade?[s.trade]:[])
+    a.ok(trades.every(t=>t.contracts<=maxContracts))
+    a.equal(new Set(report.strategies.map(s=>s.id)).size,report.strategies.length)
+    a.equal(report.strategies.filter(s=>s.id.startsWith('roll-')).length,maxContracts)
+  }
 })
 check('invalid QQQ spot preserves unverified marks without fabricated expiration cash',()=>{
   for(const qqqPrice of [0,-1,NaN,undefined as unknown as number]){

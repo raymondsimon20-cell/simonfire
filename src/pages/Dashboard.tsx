@@ -14,9 +14,9 @@ import {
   Briefcase,
 } from 'lucide-react'
 import { useStore, useScoped } from '../lib/store'
-import { portfolioSummary, positionMetrics } from '../lib/calc'
-import { usd, pct, intfmt, relTime, posNeg, shortDate } from '../lib/format'
-import { Badge } from '../components/ui'
+import { portfolioSummary, holdingsWithMetrics, positionMetrics } from '../lib/calc'
+import { usd, pct, intfmt, relTime, shortDate } from '../lib/format'
+import { Badge, ChangeCell } from '../components/ui'
 import { PositionDrawer } from '../components/PositionDrawer'
 import { TransactionDrawer } from '../components/TransactionDrawer'
 import type { Account, Position, Transaction } from '../lib/types'
@@ -36,7 +36,7 @@ export default function Dashboard() {
   const [selectedTxn, setSelectedTxn] = useState<Transaction | null>(null)
   // Top positions (by market value) across the current scope.
   const topPositions = useMemo(() => {
-    const rows = positions.map((p) => ({ p, m: positionMetrics(p, transactions) }))
+    const rows = holdingsWithMetrics(positions, transactions)
     rows.sort((a, b) => b.m.value - a.m.value)
     return rows.slice(0, 8)
   }, [positions, transactions])
@@ -61,10 +61,10 @@ export default function Dashboard() {
 
   return (
     <div>
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-medium uppercase tracking-[.15em] text-brand">Today</p><h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Your portfolio, at a glance</h1><p className="mt-2 text-sm text-muted">Your balances, income and next steps in one place.</p></div><div className="flex flex-wrap gap-2"><Link to="/transactions" className="rounded-xl border border-border px-3 py-2 text-xs font-medium hover:bg-surface-2">Review activity</Link><Link to="/protection" className="rounded-xl border border-brand/25 bg-brand/5 px-3 py-2 text-xs font-medium text-brand hover:bg-brand/10">Check protection →</Link></div></div>
+      <div className="mb-6 flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-medium uppercase tracking-[.15em] text-brand">Today</p><h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">Your portfolio, at a glance</h1></div><div className="flex flex-wrap gap-2"><Link to="/transactions" className="rounded-xl border border-border px-3 py-2 text-xs font-medium hover:bg-surface-2">See transactions</Link><Link to="/protection" className="rounded-xl border border-brand/25 bg-brand/5 px-3 py-2 text-xs font-medium text-brand hover:bg-brand/10">Check protection →</Link></div></div>
       <PlanHealth />
-      <SyncChanges />
       <DataReconciliation />
+      <SyncChanges />
 
       {/* Your Accounts ------------------------------------------------------ */}
       <div className="mt-10 mb-4 flex items-center justify-between">
@@ -304,16 +304,5 @@ function Metric({
       </div>
       <div className={clsx('num mt-1 text-lg font-semibold', valueClass)}>{value}</div>
     </div>
-  )
-}
-
-// Dollar change with its percentage stacked underneath — keeps the half-width
-// dashboard tables from needing a horizontal scroll.
-function ChangeCell({ amount, pctValue }: { amount: number; pctValue: number }) {
-  return (
-    <td className={clsx('num whitespace-nowrap px-4 py-3 text-right leading-tight', posNeg(amount))}>
-      {usd(amount, { sign: true })}
-      <span className="block text-[11px] opacity-70">{pct(pctValue, { sign: true })}</span>
-    </td>
   )
 }

@@ -11,6 +11,7 @@ import clsx from 'clsx'
 import { TransactionDrawer } from '../components/TransactionDrawer'
 import type { Transaction } from '../lib/types'
 import { buildDividendCalendar } from '../lib/dividend-calendar'
+import { WhenVisible } from '../components/WhenVisible'
 import { SourceBadge } from '../components/SourceBadge'
 
 const todayISO = () => {
@@ -34,16 +35,16 @@ export default function Dividends() {
     amount: f.amount,
   }))
   const historicalData = useMemo(() => {
+    const received = new Map<string, number>()
+    for (const row of transactions) if (row.type === 'Dividend' && row.date <= today) {
+      const month = row.date.slice(0, 7)
+      received.set(month, (received.get(month) ?? 0) + row.amount)
+    }
     const end = new Date(`${today.slice(0, 7)}-01T00:00:00`)
     return Array.from({ length: 12 }, (_, index) => {
       const date = new Date(end.getFullYear(), end.getMonth() - 11 + index, 1)
       const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
-      return {
-        label: date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }),
-        amount: transactions
-          .filter((transaction) => transaction.type === 'Dividend' && transaction.date <= today && transaction.date.slice(0, 7) === month)
-          .reduce((sum, transaction) => sum + transaction.amount, 0),
-      }
+      return { label: date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }), amount: received.get(month) ?? 0 }
     })
   }, [today, transactions])
 
@@ -112,12 +113,12 @@ export default function Dividends() {
         <div className="card">
           <div className="mb-1 flex items-center gap-2 text-lg font-semibold">Historical Payment Pattern <SourceBadge source="csv" label="PDF / CSV / API records"/></div>
           <div className="mb-4 text-xs text-faint">Dividends actually received in each of the last 12 calendar months, including assigned and unassigned payments.</div>
-          <PositiveBars key={`history-${lastSyncAt}`} data={historicalData} xKey="label" yKey="amount" height={280} color="#34d17d" />
+          <div className="h-[280px]"><WhenVisible><PositiveBars key={`history-${lastSyncAt}`} data={historicalData} xKey="label" yKey="amount" height={280} color="#34d17d" /></WhenVisible></div>
         </div>
         <div className="card">
           <div className="mb-1 flex items-center gap-2 text-lg font-semibold">Projected Next 12 Months <SourceBadge source="estimated"/></div>
           <div className="mb-4 text-xs text-faint">Estimated forward income distributed using prior payment timing and today’s shares. This is a forecast, not received cash.</div>
-          <PositiveBars key={`forecast-${lastSyncAt}`} data={futureData} xKey="label" yKey="amount" height={280} />
+          <div className="h-[280px]"><WhenVisible><PositiveBars key={`forecast-${lastSyncAt}`} data={futureData} xKey="label" yKey="amount" height={280} /></WhenVisible></div>
         </div>
       </div>
 
@@ -169,6 +170,8 @@ export default function Dividends() {
 }
 
 
+const DAY_LIMIT = 3 // payments listed per calendar day before "+N more"
+
 function DividendCalendar({ month, onMonthChange, today, positions, transactions, symbols, onSelect }: {
   month: string
   onMonthChange: (month: string) => void
@@ -179,8 +182,14 @@ function DividendCalendar({ month, onMonthChange, today, positions, transactions
   onSelect: (transactionId: string) => void
 }) {
   const { accounts } = useScoped()
+  const [openDays, setOpenDays] = useState<ReadonlySet<string>>(new Set())
   const accountName = (id: string) => accounts.find((a) => a.id === id)?.name ?? 'Account'
   const model = useMemo(() => buildDividendCalendar(positions, transactions, symbols, month, today), [month, positions, symbols, today, transactions])
+
+  // Weekly payers put dozens of payments on one day. Show the day's total and its
+  // largest payments; the rest open in place.
+  const dayEvents = useMemo(() => new Map([...model.byDate].map(([date, events]) => [date, [...events].sort((a, b) => b.amount - a.amount)])), [model])
+  const toggleDay = (date: string) => setOpenDays((days) => { const next = new Set(days); if (!next.delete(date)) next.add(date); return next })
 
   const moveMonth = (amount: number) => {
     const [year, monthNumber] = month.split('-').map(Number)
@@ -194,7 +203,7 @@ function DividendCalendar({ month, onMonthChange, today, positions, transactions
 
   return <section className="card mt-6 overflow-hidden p-0">
     <div className="flex flex-wrap items-start justify-between gap-4 p-5 sm:p-6">
-      <div><h2 className="text-lg font-semibold">Monthly Dividend Income</h2><p className="mt-1 text-xs text-faint">Received shows posted dividend records through today, including reinvestments and corrections. Upcoming amounts are estimates based on current shares; Schwab may show different eligible shares or distributions. A ~ marks an estimated date; amounts are always estimates until posted.</p></div>
+      <div><h2 className="text-lg font-semibold">Monthly Dividend Income</h2><p className="mt-1 text-xs text-faint">Posted payments through today, plus estimates from your current shares. A ~ marks an estimated date.</p></div>
       <div className="flex items-center gap-2"><button aria-label="Previous dividend month" onClick={() => moveMonth(-1)} className="grid h-9 w-9 place-items-center rounded-lg border border-border text-muted hover:text-ink"><ChevronLeft size={16}/></button><div className="min-w-36 text-center text-sm font-semibold">{label}</div><button aria-label="Next dividend month" onClick={() => moveMonth(1)} className="grid h-9 w-9 place-items-center rounded-lg border border-border text-muted hover:text-ink"><ChevronRight size={16}/></button></div>
     </div>
     <div className="grid border-y border-border-soft sm:grid-cols-2">
@@ -202,9 +211,9 @@ function DividendCalendar({ month, onMonthChange, today, positions, transactions
       <div className="p-5"><div className="text-xs text-muted">Est. remaining dividends · {label}</div><div className="num mt-1 text-2xl font-semibold text-[#e1c887]">{usd(model.scheduledTotal)}</div><p className="mt-1 text-xs text-muted">Our estimate from saved holdings and payment history; may differ from Schwab.</p></div>
     </div>
     <div className="flex flex-wrap gap-4 px-5 py-3 text-[11px] text-muted"><span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-pos"/>Cash received</span><span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-[#5aa2ff]"/>DRIP received</span><span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-full bg-[#c7a96b]"/>Est. remaining</span></div>
-    <div className="overflow-x-auto px-3 pb-4 sm:px-5"><div className="min-w-[720px]"><div className="grid grid-cols-7 border-l border-t border-border-soft">{['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((day) => <div key={day} className="border-b border-r border-border-soft bg-surface-2/40 px-2 py-2 text-[10px] font-semibold uppercase tracking-wider text-faint">{day}</div>)}</div><div className="grid grid-cols-7 border-l border-border-soft">{cells.map((day, index) => { const date = day ? `${month}-${String(day).padStart(2, '0')}` : ''; const events = date ? model.byDate.get(date) ?? [] : []; return <div key={index} className={clsx('min-h-28 border-b border-r border-border-soft p-2', date === today && 'bg-[#c7a96b]/[.04]')}><div className={clsx('text-xs', date === today ? 'font-bold text-brand' : 'text-muted')}>{day}</div><div className="mt-1 space-y-1">{events.map((event, eventIndex) => <button key={`${event.symbol}-${event.kind}-${eventIndex}`} onClick={() => event.transactionId && onSelect(event.transactionId)} disabled={!event.transactionId} title={`${event.kind === 'scheduled' ? event.dateSource === 'broker' ? 'Schwab payment date · estimated amount · ' : 'Estimated from payment history · ' : ''}${event.symbol} · ${usd(event.amount)}${event.symbol === 'Unassigned' ? ' · click to assign' : ''}`} className={clsx('block w-full truncate rounded-md border px-1.5 py-1 text-left text-[10px]', eventTone[event.kind], event.estimated && 'border-dashed', event.transactionId && 'hover:brightness-125')}><span className="font-semibold">{event.dateSource === 'history' ? '~' : ''}{event.symbol}</span> · {usd(event.amount)}</button>)}</div></div> })}</div></div></div>
+    <div className="overflow-x-auto px-3 pb-4 sm:px-5"><div className="min-w-[720px]"><div className="grid grid-cols-7 border-l border-t border-border-soft">{['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((day) => <div key={day} className="border-b border-r border-border-soft bg-surface-2/40 px-2 py-2 text-[10px] font-semibold uppercase tracking-wider text-faint">{day}</div>)}</div><div className="grid grid-cols-7 border-l border-border-soft">{cells.map((day, index) => { const date = day ? `${month}-${String(day).padStart(2, '0')}` : ''; const events = date ? dayEvents.get(date) ?? [] : []; const shown = openDays.has(date) ? events : events.slice(0, DAY_LIMIT); const hidden = events.length - shown.length; return <div key={index} className={clsx('min-h-28 border-b border-r border-border-soft p-2', date === today && 'bg-[#c7a96b]/[.04]')}><div className={clsx('text-xs', date === today ? 'font-bold text-brand' : 'text-muted')}>{day}</div>{events.length > 1 && <div className="num mt-1 text-xs font-semibold" title={`${events.length} payments`}>{usd(events.reduce((sum, event) => sum + event.amount, 0))}</div>}<div className="mt-1 space-y-1">{shown.map((event, eventIndex) => <button key={`${event.symbol}-${event.kind}-${eventIndex}`} onClick={() => event.transactionId && onSelect(event.transactionId)} disabled={!event.transactionId} title={`${event.kind === 'scheduled' ? event.dateSource === 'broker' ? 'Schwab payment date · estimated amount · ' : 'Estimated from payment history · ' : ''}${event.symbol} · ${usd(event.amount)}${event.symbol === 'Unassigned' ? ' · click to assign' : ''}`} className={clsx('block w-full truncate rounded-md border px-1.5 py-1 text-left text-[10px]', eventTone[event.kind], event.estimated && 'border-dashed', event.transactionId && 'hover:brightness-125')}><span className="font-semibold">{event.dateSource === 'history' ? '~' : ''}{event.symbol}</span> · {usd(event.amount)}</button>)}{events.length > DAY_LIMIT && <button onClick={() => toggleDay(date)} aria-expanded={hidden === 0} className="w-full rounded-md px-1.5 py-1 text-left text-[10px] font-semibold text-brand hover:bg-surface-2">{hidden > 0 ? `+${hidden} more` : 'Show fewer'}</button>}</div></div> })}</div></div></div>
     {model.received.length > 0 && <details className="border-t border-border-soft p-5"><summary className="cursor-pointer text-sm font-semibold">Received payments · {model.received.length} record{model.received.length === 1 ? '' : 's'}</summary><p className="mt-2 text-xs text-faint">Posted dates and amounts from saved transactions. Select a payment to check its account, source, or classification.</p><div className="mt-3 max-h-72 overflow-auto">{[...model.received].sort((a, b) => b.date!.localeCompare(a.date!)).map((event) => <button key={event.transactionId} onClick={() => onSelect(event.transactionId!)} className="flex w-full items-center justify-between gap-3 border-t border-border-soft py-3 text-left text-xs"><span><strong>{event.symbol}</strong><span className="ml-2 text-muted">{shortDate(event.date!)} · {accountName(event.accountId)} · {event.kind === 'drip' ? 'Reinvested' : event.amount < 0 ? 'Correction' : 'Cash'}</span></span><span className="num">{usd(event.amount)}</span></button>)}</div></details>}
-    {model.pending.length > 0 && <div className="border-t border-border-soft p-5 sm:p-6"><h3 className="text-sm font-semibold">Estimated this month · date pending</h3><div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{model.pending.map((event) => <div key={`${event.accountId}-${event.symbol}`} className="flex items-center justify-between gap-3 rounded-lg border border-border-soft bg-surface-2/35 px-3 py-2 text-xs"><span><strong>{event.symbol}</strong><span className="ml-1 text-faint">· {event.cadence} · {accountName(event.accountId)}</span></span><span className="num text-[#e1c887]">{usd(event.amount)} estimated</span></div>)}</div></div>}
+    {model.pending.length > 0 && <details className="border-t border-border-soft p-5"><summary className="cursor-pointer text-sm font-semibold">Estimated this month, date pending · {model.pending.length} holding{model.pending.length === 1 ? '' : 's'}</summary><div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">{model.pending.map((event) => <div key={`${event.accountId}-${event.symbol}`} className="flex items-center justify-between gap-3 rounded-lg border border-border-soft bg-surface-2/35 px-3 py-2 text-xs"><span><strong>{event.symbol}</strong><span className="ml-1 text-faint">· {event.cadence} · {accountName(event.accountId)}</span></span><span className="num text-[#e1c887]">{usd(event.amount)} estimated</span></div>)}</div></details>}
   </section>
 }
 
@@ -214,11 +223,11 @@ function SymbolRow({ s }: { s: SymbolDividend }) {
   const accName = (id: string) => accounts.find((a) => a.id === id)?.name ?? ''
   const asOf = todayISO()
   const payments = useMemo(
-    () =>
+    () => !open ? [] :
       transactions
         .filter((t) => t.type === 'Dividend' && t.date <= asOf && normTicker(t.symbol ?? '') === s.symbol)
         .sort((a, b) => (a.date < b.date ? 1 : -1)),
-    [transactions, s.symbol, asOf],
+    [open, transactions, s.symbol, asOf],
   )
 
   return (

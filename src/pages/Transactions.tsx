@@ -1,10 +1,10 @@
 import { useSearchParams } from 'react-router-dom'
 import { AiCategorization } from '../components/AiCategorization'
-import { useDeferredValue, useEffect, useMemo, useState } from 'react'
-import { Plus, Download, Search, ChevronRight, Trash2, BookmarkPlus } from 'lucide-react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, Plus, Download, Search, ChevronRight, Trash2, BookmarkPlus } from 'lucide-react'
 import { useScoped, useStore } from '../lib/store'
 import { TXN_TYPES } from '../lib/seed'
-import { usd, num, shortDate } from '../lib/format'
+import { usd, qty, intfmt, shortDate } from '../lib/format'
 import { PageHeader, Button, Badge } from '../components/ui'
 import { AddContributionModal } from '../components/AddContributionModal'
 import { downloadCsv } from '../lib/csv'
@@ -14,14 +14,20 @@ import { TransferMatcher } from '../components/TransferMatcher'
 import type { Transaction } from '../lib/types'
 import { usePersistentState } from '../lib/persistent-state'
 import { dateRangeStart, localISODate } from '../lib/date-range'
-import { automaticReviewCutoff, isTransactionAutoReviewed, isTransactionReviewed, duplicateTransactionIds, isClosingSale } from '../lib/transaction-review'
+import { isTransactionReviewed, duplicateTransactionIds, isClosingSale } from '../lib/transaction-review'
+import { dataIssues, isMissingPl, isMissingSymbol, isUncategorized } from '../lib/data-issues'
 import { SourceBadge } from '../components/SourceBadge'
 import { useConfirmDialog } from '../components/ConfirmDialog'
 import { useMediaQuery } from '../lib/use-media-query'
 
+const RANGE_LABEL = { '30': 'last 30 days', '90': 'last 90 days', '365': 'last 12 months', all: '' }
+// Looking for a data problem means looking through everything, not only the
+// date range chosen for the rest of the app.
+const PROBLEM_VIEWS = new Set(['duplicates', 'missing-symbol', 'missing-pl', 'uncategorized'])
+
 export default function Transactions() {
   const isDesktop = useMediaQuery('(min-width:768px)')
-  const { data, setTransactionsReviewed, deleteTransaction, archiveTransactions, dismissDuplicateFlags, restoreTransaction, dateRange, setSavedTransactionViews } = useStore()
+  const { data, setTransactionsReviewed, deleteTransaction, archiveTransactions, dismissDuplicateFlags, restoreTransaction, dateRange, setDateRange, setSavedTransactionViews } = useStore()
   const { transactions, accounts } = useScoped()
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [modal, setModal] = useState(false)
@@ -44,8 +50,8 @@ export default function Transactions() {
   }
   const requestedReview = searchParams.get('review')
   useEffect(() => {
-    if (requestedReview !== 'duplicates') return
-    setReview('duplicates')
+    if (requestedReview == null) return
+    if (PROBLEM_VIEWS.has(requestedReview)) setReview(requestedReview)
     setType('all')
     setSymbol('')
     setFrom('')
@@ -61,30 +67,33 @@ export default function Transactions() {
   const accName = (id: string) => accounts.find((a) => a.id === id)?.name ?? ''
 
   const duplicateIds = useMemo(() => duplicateTransactionIds(transactions), [transactions])
-  const reviewedCount = useMemo(() => transactions.filter((t) => isTransactionReviewed(t)).length, [transactions])
-  const missingPlCount = useMemo(() => transactions.filter((transaction) => isClosingSale(transaction) && transaction.pl == null).length, [transactions])
-  const missingSymbolCount = useMemo(() => transactions.filter((transaction) => transaction.type === 'Dividend' && !transaction.symbol).length, [transactions])
+  const issues = useMemo(() => dataIssues(transactions), [transactions])
 
   const filtered = useMemo(
     () => {
-      const normalizedSymbol = deferredSymbol.toLowerCase()
-      const start = from || (review === 'duplicates' ? '' : dateRangeStart(dateRange))
-      const end = to || (review === 'duplicates' ? '' : localISODate())
+      const query = deferredSymbol.trim().toLowerCase()
+      const start = from || (PROBLEM_VIEWS.has(review) ? '' : dateRangeStart(dateRange))
+      const end = to || (PROBLEM_VIEWS.has(review) ? '' : localISODate())
       return transactions.filter((t) => {
         if (type !== 'all' && t.type !== type) return false
-        if (normalizedSymbol && !(t.symbol ?? '').toLowerCase().includes(normalizedSymbol)) return false
         if (review === 'reviewed' && !isTransactionReviewed(t)) return false
         if (review === 'needs-review' && isTransactionReviewed(t)) return false
-        if (review === 'missing-pl' && !(isClosingSale(t) && t.pl == null)) return false
-        if (review === 'missing-symbol' && !(t.type === 'Dividend' && !t.symbol)) return false
+        if (review === 'missing-pl' && !isMissingPl(t)) return false
+        if (review === 'missing-symbol' && !isMissingSymbol(t)) return false
+        if (review === 'uncategorized' && !isUncategorized(t)) return false
         if (review === 'duplicates' && !duplicateIds.has(t.id)) return false
         if (start && t.date < start) return false
         if (end && t.date > end) return false
+        if (query && !(t.symbol ?? '').toLowerCase().includes(query) && !t.description.toLowerCase().includes(query)) return false
         return true
       })
     },
     [transactions, type, deferredSymbol, review, duplicateIds, from, to, dateRange],
   )
+
+  const limitedByRange = !from && dateRange !== 'all' && !PROBLEM_VIEWS.has(review)
+  const hasFilters = type !== 'all' || symbol !== '' || from !== '' || to !== '' || review !== 'all'
+  const clearFilters = () => { setType('all'); setSymbol(''); setFrom(''); setTo(''); setReview('all'); setActiveView(null) }
 
   // Reset before rendering a changed filter result, so a previously expanded list
   // never mounts thousands of rows for a new search or account scope.
@@ -95,9 +104,10 @@ export default function Transactions() {
 
   const filteredDuplicateIds = filtered.filter((t) => duplicateIds.has(t.id)).map((t) => t.id)
   const selectedVisible = filtered.filter((t) => selectedIds.has(t.id)).map((t) => t.id)
-  const toggleSelected = (id: string) => setSelectedIds((old) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next })
+  const toggleSelected = useCallback((id: string) => setSelectedIds((old) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next }), [])
   const reviewSelected = (reviewed: boolean) => { setTransactionsReviewed(selectedVisible, reviewed); setSelectedIds(new Set()) }
 
+  const hasFees = useMemo(() => filtered.some((t) => !!t.fee), [filtered])
   // Only show option columns when there is at least one option trade in view.
   const hasOptions = useMemo(() => filtered.some((t) => t.strike != null || t.exp != null), [filtered])
 
@@ -130,7 +140,13 @@ export default function Transactions() {
       ]),
     ])
   }
-  const archiveOne = async (event: React.MouseEvent, id: string) => { event.stopPropagation(); if (await dialogs.confirm('Archive transaction', 'Archive this transaction? It remains available in Archived transactions below.', 'Archive')) deleteTransaction(id) }
+  const archiveOne = async (id: string) => { if (await dialogs.confirm('Archive transaction', 'Archive this transaction? It remains available in Archived transactions below.', 'Archive')) deleteTransaction(id) }
+
+  // Rows keep the same handlers between renders; the handlers read the latest state.
+  const rowActions = useRef({ selectTransaction, archiveOne })
+  useEffect(() => { rowActions.current = { selectTransaction, archiveOne } })
+  const openRow = useCallback((t: Transaction) => rowActions.current.selectTransaction(t), [])
+  const archiveRow = useCallback((id: string) => { void rowActions.current.archiveOne(id) }, [])
 
   return (
     <div>
@@ -149,20 +165,40 @@ export default function Transactions() {
         }
       />
 
-      <div className="card mb-4">
-        <button
-          onClick={() => setShowTotals((s) => !s)}
-          className="flex w-full items-center justify-between"
-        >
-          <span className="flex items-center gap-2 font-semibold">
-            <ChevronRight
-              size={16}
-              className={clsx('transition-transform', showTotals && 'rotate-90')}
+      <div className="card mb-3 p-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="relative w-full min-w-52 sm:w-auto sm:flex-1">
+            <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
+            <input
+              aria-label="Search transactions"
+              value={symbol}
+              onChange={(e) => setSymbol(e.target.value)}
+              placeholder="Search symbol or description…"
+              className="w-full rounded-lg border border-border bg-surface-2 py-2 pl-8 pr-3 text-sm outline-none"
             />
-            Totals by Type <span className="text-faint">({totalsByType.length} types)</span>
           </span>
-          <span className="text-xs text-faint">Filtered rows</span>
-        </button>
+          <select aria-label="Transaction type" value={type} onChange={(e) => setType(e.target.value)} className="min-w-0 flex-1 rounded-lg sm:flex-none border border-border bg-surface-2 px-3 py-2 text-sm text-ink outline-none">
+            <option value="all">All types</option>
+            {TXN_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+          <select aria-label="Transaction review" value={review} onChange={(event) => setReview(event.target.value)} className="min-w-0 flex-1 rounded-lg sm:flex-none border border-border bg-surface-2 px-3 py-2 text-sm text-ink outline-none"><option value="all">All records</option>{issues.map(({ key, count, label }) => <option key={key} value={key}>{count} {label}</option>)}{PROBLEM_VIEWS.has(review) && !issues.some(({ key }) => key === review) && <option value={review}>Nothing left to fix</option>}<option value="reviewed">Marked reviewed</option><option value="needs-review">Not marked reviewed</option></select>
+          <span className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
+            <input type="date" aria-label="From date" value={from} onChange={(e) => setFrom(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]" />
+            <span className="text-faint">–</span>
+            <input type="date" aria-label="To date" value={to} onChange={(e) => setTo(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]" />
+          </span>
+        </div>
+        <div className="mt-3 flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2 text-xs text-muted">
+          <span aria-live="polite"><strong className="text-ink">{intfmt(filtered.length)}</strong> transaction{filtered.length === 1 ? '' : 's'}{limitedByRange && ` · ${RANGE_LABEL[dateRange]}`}</span>
+          {limitedByRange && <button onClick={() => setDateRange('all')} className="font-semibold text-brand">Show all history</button>}
+          {hasFilters && <button onClick={clearFilters} className="font-semibold text-brand">Clear filters</button>}
+          <button onClick={() => setShowTotals((s) => !s)} aria-expanded={showTotals} className="flex items-center gap-1 hover:text-ink">Totals by type<ChevronRight size={13} className={clsx('transition-transform', showTotals && 'rotate-90')} /></button>
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            {savedViews.length > 0 && <select aria-label="Saved transaction views" value={activeView ?? ''} onChange={(event) => { const index = Number(event.target.value); const view = savedViews[index]; if (!view) { setActiveView(null); return } setActiveView(index); setType(view.type); setSymbol(view.symbol); setFrom(view.from); setTo(view.to); setReview(view.review) }} className="rounded-lg border border-border bg-surface-2 px-2 py-1.5 text-xs text-ink"><option value="">Saved views</option>{savedViews.map((view, index) => <option key={`${view.name}-${index}`} value={index}>{view.name}</option>)}</select>}
+            {activeView != null && <div className="flex items-center gap-2 text-[10px]"><button onClick={async () => { const name = await dialogs.prompt('Rename saved view', 'Choose a clearer name for this filter set.', 'View name', savedViews[activeView].name); if (name) setSavedViews(savedViews.map((view, index) => index === activeView ? { ...view, name } : view)) }} className="text-brand">Rename</button><button onClick={() => { if (activeView <= 0) return; const next = [...savedViews]; [next[activeView - 1], next[activeView]] = [next[activeView], next[activeView - 1]]; setSavedViews(next); setActiveView(activeView - 1) }} disabled={activeView === 0} className="text-muted disabled:opacity-30">↑</button><button onClick={() => { if (activeView >= savedViews.length - 1) return; const next = [...savedViews]; [next[activeView + 1], next[activeView]] = [next[activeView], next[activeView + 1]]; setSavedViews(next); setActiveView(activeView + 1) }} disabled={activeView === savedViews.length - 1} className="text-muted disabled:opacity-30">↓</button><button onClick={async () => { if (await dialogs.confirm('Delete saved view', `Delete “${savedViews[activeView].name}”?`, 'Delete')) { setSavedViews(savedViews.filter((_, index) => index !== activeView)); setActiveView(null) } }} className="text-neg">Delete</button></div>}
+            {hasFilters && activeView == null && <button onClick={async () => { const name = await dialogs.prompt('Save transaction view', 'Save the current filters for quick access.', 'View name'); if (name) { setSavedViews([...savedViews, { name, type, symbol, from, to, review }]); setActiveView(savedViews.length) } }} className="flex items-center gap-1.5 hover:text-ink"><BookmarkPlus size={14}/> Save view</button>}
+          </span>
+        </div>
         {showTotals && (
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
             {totalsByType.map(([t, v]) => (
@@ -176,121 +212,42 @@ export default function Transactions() {
             ))}
           </div>
         )}
-      </div>
-
-      <div className="card mb-4 flex flex-wrap items-center gap-3">
-        <select aria-label="Saved transaction views" value={activeView ?? ''} onChange={(event) => { const index = Number(event.target.value); const view = savedViews[index]; if (!view) { setActiveView(null); return } setActiveView(index); setType(view.type); setSymbol(view.symbol); setFrom(view.from); setTo(view.to); setReview(view.review) }} className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-ink"><option value="">Saved views</option>{savedViews.map((view, index) => <option key={`${view.name}-${index}`} value={index}>{view.name}</option>)}</select>
-        <Button onClick={async () => { const name = await dialogs.prompt('Save transaction view', 'Save the current filters for quick access.', 'View name'); if (name) { setSavedViews([...savedViews, { name, type, symbol, from, to, review }]); setActiveView(savedViews.length) } }}><BookmarkPlus size={14}/> Save view</Button>
-        {activeView != null && <div className="flex items-center gap-2 text-[10px]"><button onClick={async () => { const name = await dialogs.prompt('Rename saved view', 'Choose a clearer name for this filter set.', 'View name', savedViews[activeView].name); if (name) setSavedViews(savedViews.map((view, index) => index === activeView ? { ...view, name } : view)) }} className="text-brand">Rename</button><button onClick={() => { if (activeView <= 0) return; const next = [...savedViews]; [next[activeView - 1], next[activeView]] = [next[activeView], next[activeView - 1]]; setSavedViews(next); setActiveView(activeView - 1) }} disabled={activeView === 0} className="text-muted disabled:opacity-30">↑</button><button onClick={() => { if (activeView >= savedViews.length - 1) return; const next = [...savedViews]; [next[activeView + 1], next[activeView]] = [next[activeView], next[activeView + 1]]; setSavedViews(next); setActiveView(activeView + 1) }} disabled={activeView === savedViews.length - 1} className="text-muted disabled:opacity-30">↓</button><button onClick={async () => { if (await dialogs.confirm('Delete saved view', `Delete “${savedViews[activeView].name}”?`, 'Delete')) { setSavedViews(savedViews.filter((_, index) => index !== activeView)); setActiveView(null) } }} className="text-neg">Delete</button></div>}
-        <label className="flex items-center gap-2 text-sm text-muted">
-          Type:
-          <select
-            value={type}
-            onChange={(e) => setType(e.target.value)}
-            className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-ink outline-none"
-          >
-            <option value="all">All Types</option>
-            {TXN_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex items-center gap-2 text-sm text-muted">Review:<select aria-label="Transaction review" value={review} onChange={(event) => setReview(event.target.value)} className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-ink outline-none"><option value="all">All records ({transactions.length})</option><option value="needs-review">Needs review ({transactions.length - reviewedCount})</option><option value="reviewed">Reviewed ({reviewedCount})</option><option value="missing-symbol">Dividends missing tickers ({missingSymbolCount})</option><option value="missing-pl">Sales missing P/L ({missingPlCount})</option><option value="duplicates">Potential duplicates ({duplicateIds.size})</option></select></label>
-        <label className="flex items-center gap-2 text-sm text-muted">
-          Symbol:
-          <span className="relative">
-            <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
-            <input
-              value={symbol}
-              onChange={(e) => setSymbol(e.target.value)}
-              placeholder="Search symbol…"
-              className="w-40 rounded-lg border border-border bg-surface-2 py-2 pl-8 pr-3 text-sm outline-none"
-            />
-          </span>
-        </label>
-        <label className="flex items-center gap-2 text-sm text-muted">
-          Date:
-          <input
-            type="date"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-            className="rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]"
-          />
-          <span className="text-faint">–</span>
-          <input
-            type="date"
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-            className="rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]"
-          />
-        </label>
-        {review === 'duplicates' && filteredDuplicateIds.length > 0 && <><Button onClick={() => dismissDuplicateFlags(filteredDuplicateIds)}>Keep both · clear shown flags</Button><Button onClick={async () => { if (await dialogs.confirm('Archive duplicate records', `${filteredDuplicateIds.length} potential duplicate record${filteredDuplicateIds.length === 1 ? '' : 's'} will be archived. One copy remains and archived records can be restored.`, 'Archive duplicates')) archiveTransactions(filteredDuplicateIds) }}><Trash2 size={14}/> Archive shown duplicates</Button></>}
-        <span className="ml-auto text-xs text-faint">{filtered.length} transactions</span>
+        {review === 'duplicates' && filteredDuplicateIds.length > 0 && <div className="mt-3 flex flex-wrap gap-2"><Button onClick={() => dismissDuplicateFlags(filteredDuplicateIds)}>Keep both · clear shown flags</Button><Button onClick={async () => { if (await dialogs.confirm('Archive duplicate records', `${filteredDuplicateIds.length} potential duplicate record${filteredDuplicateIds.length === 1 ? '' : 's'} will be archived. One copy remains and archived records can be restored.`, 'Archive duplicates')) archiveTransactions(filteredDuplicateIds) }}><Trash2 size={14}/> Archive shown duplicates</Button></div>}
       </div>
 
       <TransferMatcher onSelect={selectTransaction}/>
       <AiCategorization transactions={filtered} selectedIds={selectedVisible}/>
-      <p className="mb-3 text-xs text-muted">Transactions before {shortDate(automaticReviewCutoff())} are automatically reviewed to keep your queue focused on the last four months. Data-quality warnings still apply. Undo review to bring an older record back into the queue.</p>
-      <div className="mb-3 flex flex-wrap items-center gap-3 text-xs">
-        <label className="flex items-center gap-2"><input type="checkbox" aria-label="Select all filtered transactions" checked={filtered.length > 0 && selectedVisible.length === filtered.length} onChange={(e) => setSelectedIds(e.target.checked ? new Set(filtered.map((t) => t.id)) : new Set())}/> Select all {filtered.length} filtered transactions</label>
-        <span className="text-faint">{selectedVisible.length} selected</span>
-        <Button disabled={!selectedVisible.length} onClick={() => reviewSelected(true)}>Mark reviewed</Button>
-        <Button disabled={!selectedVisible.length} onClick={() => reviewSelected(false)}>Undo review</Button>
+      <div className="mb-3 flex min-h-9 flex-wrap items-center gap-3 text-xs">
+        <label className="flex items-center gap-2"><input type="checkbox" aria-label="Select all filtered transactions" checked={filtered.length > 0 && selectedVisible.length === filtered.length} onChange={(e) => setSelectedIds(e.target.checked ? new Set(filtered.map((t) => t.id)) : new Set())}/> Select all {intfmt(filtered.length)}</label>
+        {selectedVisible.length > 0
+          ? <><span className="text-muted">{intfmt(selectedVisible.length)} selected</span><Button onClick={() => reviewSelected(true)}>Mark reviewed</Button><Button onClick={() => reviewSelected(false)}>Undo review</Button></>
+          : null}
       </div>
       {isDesktop ? <div className="card overflow-x-auto p-0">
-        <table className="w-full min-w-[900px] text-sm">
+        <table className="w-full min-w-[820px] text-sm">
           <thead>
             <tr className="border-b border-border-soft text-left text-xs text-muted">
-              <th className="px-3 py-3"><span className="sr-only">Select</span></th><th className="px-4 py-3 font-medium">Review status</th><th className="px-4 py-3 font-medium">Date</th>
-              <th className="px-4 py-3 font-medium">Type</th>
-              <th className="px-4 py-3 font-medium">Symbol</th>
-              {hasOptions && <th className="px-4 py-3 text-right font-medium">Strike</th>}
-              {hasOptions && <th className="px-4 py-3 text-right font-medium">Exp</th>}
-              <th className="px-4 py-3 font-medium">Account</th>
-              <th className="px-4 py-3 font-medium">Description</th>
-              <th className="px-4 py-3 text-right font-medium">Amount</th>
-              <th className="px-4 py-3 text-right font-medium">Units</th>
-              <th className="px-4 py-3 text-right font-medium">Fee</th>
-              <th className="px-4 py-3 text-right font-medium">P/L</th>
+              <th className="px-3 py-3"><span className="sr-only">Select</span></th><th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Date</th>
+              <th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Type</th>
+              <th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Symbol</th>
+              {hasOptions && <th className="px-2.5 py-3 min-[1400px]:px-4 text-right font-medium">Strike</th>}
+              {hasOptions && <th className="px-2.5 py-3 min-[1400px]:px-4 text-right font-medium">Exp</th>}
+              <th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Account</th>
+              <th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Description</th>
+              <th className="px-2.5 py-3 min-[1400px]:px-4 text-right font-medium">Amount</th>
+              <th className="px-2.5 py-3 min-[1400px]:px-4 text-right font-medium">Units</th>
+              {hasFees && <th className="px-2.5 py-3 min-[1400px]:px-4 text-right font-medium">Fee</th>}
+              <th className="px-2.5 py-3 min-[1400px]:px-4 text-right font-medium">P/L</th>
               <th className="px-2 py-3" />
             </tr>
           </thead>
           <tbody>
             {visibleTransactions.map((t) => (
-              <tr key={t.id} onClick={() => selectTransaction(t)} className="group cursor-pointer border-b border-border-soft hover:bg-surface-2/40">
-                <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selectedIds.has(t.id)} onChange={() => toggleSelected(t.id)}/></td>
-                <td className="whitespace-nowrap px-4 py-3 text-xs"><span className={isTransactionReviewed(t) ? 'text-pos' : 'text-faint'} title={t.review ? `Last reviewed ${new Date(t.review.reviewedAt).toLocaleString()}` : undefined}>{isTransactionAutoReviewed(t) ? 'Automatically reviewed' : isTransactionReviewed(t) ? 'Reviewed' : t.review ? 'Changed · Needs review' : 'Needs review'}</span></td>
-                <td className="whitespace-nowrap px-4 py-3 text-muted">{shortDate(t.date)}</td>
-                <td className="px-4 py-3"><Badge>{t.type}</Badge></td>
-                <td className="px-4 py-3 font-semibold"><span className="flex items-center gap-1.5">{t.symbol ?? '—'}<SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></span></td>
-                {hasOptions && <td className="num px-4 py-3 text-right text-faint">{t.strike != null ? usd(t.strike) : '–'}</td>}
-                {hasOptions && <td className="num px-4 py-3 text-right text-faint">{t.exp ? shortDate(t.exp) : '–'}</td>}
-                <td className="px-4 py-3 text-xs text-muted">{accName(t.accountId)}</td>
-                <td className="max-w-[260px] truncate px-4 py-3 text-muted">{t.description}{duplicateIds.has(t.id) && <span className="ml-2 rounded bg-[#c7a96b]/10 px-1.5 py-0.5 text-[10px] text-[#e1c887]" title="Same account, date, type, symbol, amount, units, and normalized description as an earlier record">Potential duplicate</span>}</td>
-                <td className={clsx('num px-4 py-3 text-right font-medium', t.amount > 0 ? 'text-pos' : t.amount < 0 ? 'text-neg' : 'text-faint')}>
-                  {t.amount === 0 ? usd(0) : usd(t.amount, { sign: true })}
-                </td>
-                <td className="num px-4 py-3 text-right">{num(t.units)}</td>
-                <td className="num px-4 py-3 text-right text-faint">{t.fee ? usd(t.fee) : '-'}</td>
-                <td className={clsx('num px-4 py-3 text-right', t.pl != null ? (t.pl >= 0 ? 'text-pos' : 'text-neg') : 'text-faint')}>
-                  {t.pl != null ? <span title={t.plEstimated ? 'Estimated from available trade history and average cost; not a tax-lot figure' : undefined}>{t.plEstimated ? '≈' : ''}{usd(t.pl, { sign: true })}</span> : '-'}
-                </td>
-                <td className="px-2 py-3">
-                  <button
-                    onClick={(event) => { void archiveOne(event, t.id) }}
-                    className="opacity-0 transition-opacity group-hover:opacity-100"
-                    title="Delete"
-                  >
-                    <Trash2 size={14} className="text-faint hover:text-neg" />
-                  </button>
-                </td>
-              </tr>
+              <TransactionRow key={t.id} t={t} account={accName(t.accountId)} selected={selectedIds.has(t.id)} duplicate={duplicateIds.has(t.id)} hasOptions={hasOptions} hasFees={hasFees} onOpen={openRow} onToggle={toggleSelected} onArchive={archiveRow} />
             ))}
           </tbody>
         </table>
-      </div> : <div className="space-y-2">{visibleTransactions.map((t) => <div key={t.id} className="card p-4"><label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selectedIds.has(t.id)} onChange={() => toggleSelected(t.id)}/><span className={isTransactionReviewed(t) ? 'text-pos' : 'text-faint'}>{isTransactionAutoReviewed(t) ? 'Automatically reviewed' : isTransactionReviewed(t) ? 'Reviewed' : t.review ? 'Changed · Needs review' : 'Needs review'}</span></label><button onClick={() => selectTransaction(t)} className="w-full text-left"><div className="flex items-start justify-between gap-3"><div><div className="flex items-center gap-2"><strong>{t.symbol ?? t.type}</strong><SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></div><div className="mt-1 text-xs text-faint">{shortDate(t.date)} · {accName(t.accountId)}</div></div><span className={clsx('num text-sm font-semibold', t.amount >= 0 ? 'text-pos' : 'text-neg')}>{usd(t.amount, { sign: true })}</span></div><div className="mt-2 truncate text-xs text-muted">{t.description}</div>{isClosingSale(t) && <div className="mt-2 flex justify-between text-xs"><span className="text-faint">Realized P/L</span><span className={t.pl == null ? 'text-[#e1c887]' : t.pl >= 0 ? 'text-pos' : 'text-neg'}>{t.pl == null ? 'Needs cost basis' : usd(t.pl, { sign: true })}</span></div>}</button></div>)}</div>}
+      </div> : <div className="space-y-2">{visibleTransactions.map((t) => <div key={t.id} className="card p-4"><label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selectedIds.has(t.id)} onChange={() => toggleSelected(t.id)}/><ReviewMark t={t} /></label><button onClick={() => selectTransaction(t)} className="w-full text-left"><div className="flex items-start justify-between gap-3"><div><div className="flex items-center gap-2"><strong>{t.symbol ?? t.type}</strong><SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></div><div className="mt-1 text-xs text-faint">{shortDate(t.date)} · {accName(t.accountId)}</div></div><span className={clsx('num text-sm font-semibold', t.amount >= 0 ? 'text-pos' : 'text-neg')}>{usd(t.amount, { sign: true })}</span></div><div className="mt-2 truncate text-xs text-muted">{t.description}</div>{isClosingSale(t) && <div className="mt-2 flex justify-between text-xs"><span className="text-faint">Realized P/L</span><span className={t.pl == null ? 'text-[#e1c887]' : t.pl >= 0 ? 'text-pos' : 'text-neg'}>{t.pl == null ? 'Needs cost basis' : usd(t.pl, { sign: true })}</span></div>}</button></div>)}</div>}
 
       <div className="mt-3 text-center text-xs text-faint" aria-live="polite">
         Showing {visibleTransactions.length} of {filtered.length} transactions.
@@ -304,3 +261,56 @@ export default function Transactions() {
     </div>
   )
 }
+
+// Only records the user has marked carry a sign; an unmarked record is normal.
+function ReviewMark({ t }: { t: Transaction }) {
+  if (!t.review) return null
+  const when = new Date(t.review.reviewedAt).toLocaleString()
+  return isTransactionReviewed(t)
+    ? <span role="img" aria-label="Reviewed" title={`Reviewed ${when}`}><Check size={13} className="text-pos"/></span>
+    : <span className="text-[10px] text-[#e1c887]" title={`Changed since you reviewed it ${when}`}>Changed</span>
+}
+
+// Memoized so ticking one box or typing a filter does not redraw every row.
+const TransactionRow = memo(function TransactionRow({ t, account, selected, duplicate, hasOptions, hasFees, onOpen, onToggle, onArchive }: {
+  t: Transaction
+  account: string
+  selected: boolean
+  duplicate: boolean
+  hasOptions: boolean
+  hasFees: boolean
+  onOpen: (t: Transaction) => void
+  onToggle: (id: string) => void
+  onArchive: (id: string) => void
+}) {
+  return (
+    <tr onClick={() => onOpen(t)} className="group cursor-pointer border-b border-border-soft hover:bg-surface-2/40">
+      <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selected} onChange={() => onToggle(t.id)}/></td>
+      <td className="whitespace-nowrap px-2.5 py-3 min-[1400px]:px-4 text-muted"><span className="inline-flex items-center gap-1.5">{shortDate(t.date)}<ReviewMark t={t} /></span></td>
+      <td className="px-2.5 py-3 min-[1400px]:px-4"><Badge>{t.type}</Badge></td>
+      <td className="px-2.5 py-3 min-[1400px]:px-4 font-semibold"><span className="flex items-center gap-1.5">{t.symbol ?? '—'}<SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></span></td>
+      {hasOptions && <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right text-faint">{t.strike != null ? usd(t.strike) : '–'}</td>}
+      {hasOptions && <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right text-faint">{t.exp ? shortDate(t.exp) : '–'}</td>}
+      <td className="px-2.5 py-3 min-[1400px]:px-4 text-xs text-muted">{account}</td>
+      <td className="max-w-[190px] min-[1400px]:max-w-[260px] truncate px-2.5 py-3 min-[1400px]:px-4 text-muted">{t.description}{duplicate && <span className="ml-2 rounded bg-[#c7a96b]/10 px-1.5 py-0.5 text-[10px] text-[#e1c887]" title="Same account, date, type, symbol, amount, units, and normalized description as an earlier record">Potential duplicate</span>}</td>
+      <td className={clsx('num px-2.5 py-3 min-[1400px]:px-4 text-right font-medium', t.amount > 0 ? 'text-pos' : t.amount < 0 ? 'text-neg' : 'text-faint')}>
+        {t.amount === 0 ? usd(0) : usd(t.amount, { sign: true })}
+      </td>
+      <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right">{t.units ? qty(t.units) : '-'}</td>
+      {hasFees && <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right text-faint">{t.fee ? usd(t.fee) : '-'}</td>}
+      <td className={clsx('num px-2.5 py-3 min-[1400px]:px-4 text-right', t.pl != null ? (t.pl >= 0 ? 'text-pos' : 'text-neg') : 'text-faint')}>
+        {t.pl != null ? <span title={t.plEstimated ? 'Estimated from available trade history and average cost; not a tax-lot figure' : undefined}>{t.plEstimated ? '≈' : ''}{usd(t.pl, { sign: true })}</span> : '-'}
+      </td>
+      <td className="px-2 py-3">
+        <button
+          onClick={(event) => { event.stopPropagation(); onArchive(t.id) }}
+          className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100"
+          aria-label="Archive transaction"
+          title="Archive"
+        >
+          <Trash2 size={14} className="text-faint hover:text-neg" />
+        </button>
+      </td>
+    </tr>
+  )
+})

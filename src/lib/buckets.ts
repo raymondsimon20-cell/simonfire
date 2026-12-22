@@ -3,7 +3,7 @@
 // (derived from the P2P allocation tool), then name-based heuristics.
 import type { Position, Transaction } from './types'
 import { normTicker } from './plan'
-import { dividendStats } from './calc'
+import { dividendStats, type DividendStats } from './calc'
 
 export type Bucket = 'Growth' | 'CEFs' | 'High Yield' | 'Leveraged'
 export const BUCKETS: Bucket[] = ['Growth', 'CEFs', 'High Yield', 'Leveraged']
@@ -85,7 +85,8 @@ export interface BucketStat {
 }
 
 // Per-bucket allocation value and current-share distribution run-rate yield.
-export function bucketStats(positions: Position[], transactions: Transaction[]): {
+// Pass income when the caller already ran dividendStats for the same records.
+export function bucketStats(positions: Position[], transactions: Transaction[], income?: DividendStats): {
   buckets: Record<Bucket, BucketStat>
   total: number
   blendedYield: number
@@ -93,7 +94,7 @@ export function bucketStats(positions: Position[], transactions: Transaction[]):
   const now = new Date()
   const localToday = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
   const runRateBySym = new Map(
-    dividendStats(positions, transactions, localToday).bySymbol.map((s) => [s.symbol, s.projAnnual]),
+    (income ?? dividendStats(positions, transactions, localToday)).bySymbol.map((s) => [s.symbol, s.projAnnual]),
   )
 
   const init = (): BucketStat => ({ bucket: 'Growth', value: 0, count: 0, weight: 0, runRateIncome: 0, yieldValue: 0, yield: 0 })

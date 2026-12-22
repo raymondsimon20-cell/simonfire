@@ -64,7 +64,7 @@ export async function testDividendSyncProgress() {
   assert.equal(Object.keys(failedCache).length, 0, 'failed requests remain retryable')
   const key = Object.keys(lookupCache)[0], entry = lookupCache[key]
   assert.deepEqual(mergeDividendLookupCache({ [key]: entry }, { [key]: { ...entry, expiresAt: entry.expiresAt - 1000 } })[key], entry, 'stale concurrent saves retain newer cache entries')
-  assert.equal(Object.keys(mergeDividendLookupCache(lookupCache, {}, entry.expiresAt + 1)).length, 0, 'expired cache entries are pruned')
+  assert.equal(Object.keys(mergeDividendLookupCache(lookupCache, {}, Math.max(...Object.values(lookupCache).map((row) => row.expiresAt)) + 1)).length, 0, 'expired cache entries are pruned')
 
   const displayed = Array.from({ length: 490 }, (_, i) => ({ ...payment(`visible-${i}`, 'b'), symbol: 'REPAIRED', dividendLookupState: 'deferred' as const }))
   displayed.push({ ...payment('only-missing', 'a'), symbol: '', dividendLookupState: 'deferred' })

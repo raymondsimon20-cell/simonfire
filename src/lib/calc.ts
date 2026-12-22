@@ -29,14 +29,39 @@ export function positionDividends(p: Position, transactions: Transaction[], asOf
     ? sum + row.amount : sum, 0)
 }
 
+// Dividends per account and symbol, summed in one pass over the history. Pages
+// that show every holding use this instead of rescanning the history per row.
+export function dividendsByHolding(transactions: Transaction[], asOf = brokerageDate()): Map<string, number> {
+  const totals = new Map<string, number>()
+  for (const row of transactions) {
+    if (row.type !== 'Dividend' || row.date > asOf) continue
+    const key = `${row.accountId}|${normTicker(row.symbol ?? '')}`
+    totals.set(key, (totals.get(key) ?? 0) + row.amount)
+  }
+  return totals
+}
+
+/** positionMetrics for a whole list, with total return including received dividends. */
+export function holdingsWithMetrics(positions: Position[], transactions: Transaction[]): { p: Position; m: PosMetrics }[] {
+  const dividends = dividendsByHolding(transactions)
+  return positions.map((p) => ({
+    p,
+    m: metricsWithIncome(p, p.isOption ? 0 : dividends.get(`${p.accountId}|${normTicker(p.symbol)}`) ?? 0),
+  }))
+}
+
 export function positionMetrics(p: Position, transactions?: Transaction[]): PosMetrics {
+  return metricsWithIncome(p, transactions ? positionDividends(p, transactions) : p.dividendsReceived)
+}
+
+function metricsWithIncome(p: Position, income: number): PosMetrics {
   const value = p.shares * p.lastPrice
   const costBasis = p.shares * p.avgCost
   const dayChange = p.shares * (p.lastPrice - p.prevClose)
   const dayChangePct = p.prevClose ? (p.lastPrice - p.prevClose) / p.prevClose : 0
   const totalGain = value - costBasis
   const totalGainPct = costBasis ? totalGain / costBasis : 0
-  const totalReturn = totalGain + (transactions ? positionDividends(p, transactions) : p.dividendsReceived)
+  const totalReturn = totalGain + income
   const totalReturnPct = costBasis ? totalReturn / costBasis : 0
   return {
     value,
@@ -329,11 +354,17 @@ export function dividendStats(
   const today = new Date(todayISO + 'T00:00:00')
   const yearAgo = new Date(today)
   yearAgo.setFullYear(yearAgo.getFullYear() - 1)
+  const ttmByDate = new Map<string, boolean>()
   const inAvailableHistory = (t: Transaction) => t.type === 'Dividend' && t.date <= todayISO
   const divs = txns.filter(inAvailableHistory)
   const isTtm = (date: string) => {
-    const dt = new Date(date + 'T00:00:00')
-    return dt > yearAgo && dt <= today
+    let recent = ttmByDate.get(date)
+    if (recent === undefined) {
+      const dt = new Date(date + 'T00:00:00')
+      recent = dt > yearAgo && dt <= today
+      ttmByDate.set(date, recent)
+    }
+    return recent
   }
 
   let trailing12m = 0
@@ -393,15 +424,17 @@ export function dividendStats(
   // buys/sells. This lets us infer each distribution per share, then apply that
   // history to today's share count instead of carrying income from a larger or
   // already-sold position into the current run-rate estimate.
-  const trades = txns.filter(
-    (t) => (t.type === 'Buy' || t.type === 'Sell') && !!t.symbol && t.date <= todayISO,
-  )
+  const tradesByHolding = new Map<string, Transaction[]>()
+  for (const t of txns) {
+    if ((t.type !== 'Buy' && t.type !== 'Sell') || !t.symbol || t.date > todayISO) continue
+    const key = `${t.accountId}|${normTicker(t.symbol)}`
+    const rows = tradesByHolding.get(key)
+    if (rows) rows.push(t)
+    else tradesByHolding.set(key, [t])
+  }
   const sharesOn = (accountId: string, sym: string, date: string) => {
     let shares = currentSharesByAccountSym.get(`${accountId}|${sym}`) ?? 0
-    for (const t of trades) {
-      if (t.accountId === accountId && normTicker(t.symbol ?? '') === sym && t.date > date)
-        shares -= t.units
-    }
+    for (const t of tradesByHolding.get(`${accountId}|${sym}`) ?? []) if (t.date > date) shares -= t.units
     return Math.max(0, shares)
   }
 

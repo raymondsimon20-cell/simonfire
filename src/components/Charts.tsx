@@ -72,7 +72,7 @@ export function SignedBars({
         <YAxis tick={axisStyle} axisLine={false} tickLine={false} tickFormatter={money} width={48} />
         <Tooltip cursor={{ fill: 'rgba(255,255,255,0.04)' }} content={<ChartTip />} />
         <ReferenceLine y={0} stroke="#252c37" />
-        <Bar dataKey={yKey} radius={[3, 3, 0, 0]}>
+        <Bar dataKey={yKey} radius={[3, 3, 0, 0]} isAnimationActive={false}>
           {data.map((d, i) => (
             <Cell key={i} fill={d[yKey] >= 0 ? POS : NEG} />
           ))}
@@ -102,7 +102,7 @@ export function PositiveBars({
         <XAxis dataKey={xKey} tick={axisStyle} axisLine={false} tickLine={false} minTickGap={8} />
         <YAxis tick={axisStyle} axisLine={false} tickLine={false} tickFormatter={money} width={48} />
         <Tooltip cursor={{ fill: 'rgba(255,255,255,0.04)' }} content={<ChartTip />} />
-        <Bar dataKey={yKey} radius={[4, 4, 0, 0]} fill={color} />
+        <Bar dataKey={yKey} radius={[4, 4, 0, 0]} fill={color} isAnimationActive={false} />
       </BarChart>
     </ResponsiveContainer></>)
 }

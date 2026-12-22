@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Bell, CheckCircle2, Search } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../lib/store'
-import { isClosingSale } from '../lib/transaction-review'
 import { usePersistentState } from '../lib/persistent-state'
 import { Modal } from './Modal'
 import { searchApp } from '../lib/app-search'
@@ -43,7 +42,8 @@ export function PremiumTools() {
   useEffect(() => {
     if (palette && items.length) document.getElementById(`command-result-${activeIndex}`)?.scrollIntoView({ block: 'nearest' })
   }, [palette, activeIndex, items])
-  const allAlerts = useMemo(() => { const result: Alert[] = []; const missingPl = data.transactions.filter((row) => isClosingSale(row) && row.pl == null).length; const unassigned = data.transactions.filter((row) => row.type === 'Dividend' && !row.symbol).length; const failed = data.connections.filter((row) => row.status === 'Error').length; const puts = (data.hedgeRolls ?? []).filter((row) => row.status === 'active' && row.rollDate <= data.lastSyncAt.slice(0,10)).length; if (missingPl) result.push({ id: 'missing-pl', label: `${missingPl} sales missing P/L`, detail: 'Upload realized gain/loss or enter cost basis.', to: '/data-quality' }); if (unassigned) result.push({ id: 'unassigned-dividends', label: `${unassigned} dividends unassigned`, detail: 'Assign symbols to improve projections.', to: '/dividends' }); if (puts) result.push({ id: 'put-rolls', label: `${puts} protective puts need roll review`, detail: 'Review current value and recommendation.', to: '/protection' }); if (failed) result.push({ id: 'connection-errors', label: `${failed} connection errors`, detail: 'Reconnect Schwab to restore sync.', to: '/connections' }); if ((data.lastSyncChanges?.csvConflicts ?? 0) > 0) result.push({ id: 'csv-conflicts', label: `${data.lastSyncChanges!.csvConflicts} API/CSV differences`, detail: 'CSV accounting values won during reconciliation.', to: '/data-quality' }); return result }, [data])
+  // Only things that need action now. Record problems are listed once, on Today.
+  const allAlerts = useMemo(() => { const result: Alert[] = []; const failed = data.connections.filter((row) => row.status === 'Error').length; const puts = (data.hedgeRolls ?? []).filter((row) => row.status === 'active' && row.rollDate <= data.lastSyncAt.slice(0,10)).length; if (puts) result.push({ id: 'put-rolls', label: `${puts} protective puts need roll review`, detail: 'Review current value and recommendation.', to: '/protection' }); if (failed) result.push({ id: 'connection-errors', label: `${failed} connection errors`, detail: 'Reconnect Schwab to restore sync.', to: '/connections' }); return result }, [data])
   const alerts = allAlerts.filter((alert) => !notificationState[alert.id]?.dismissed && (!notificationState[alert.id]?.snoozedUntil || notificationState[alert.id].snoozedUntil! <= now)); const unread = alerts.filter((alert) => !notificationState[alert.id]?.read).length
   const go = (to: string) => { setPalette(false); setNotifications(false); setQuery(''); navigate(to) }
   const updateAlert = (id: string, patch: Record<string, unknown>) => setNotificationState({ ...notificationState, [id]: { ...notificationState[id], ...patch } })

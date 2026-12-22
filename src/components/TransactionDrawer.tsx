@@ -18,7 +18,7 @@ import {
 import type { Transaction, TxnType } from '../lib/types'
 import { useStore } from '../lib/store'
 import { portfolioSummary } from '../lib/calc'
-import { usd, num, shortDate, posNeg } from '../lib/format'
+import { usd, qty, shortDate, posNeg } from '../lib/format'
 import { Badge } from './ui'
 import clsx from 'clsx'
 import { spendingExclusionKey } from '../lib/spending'
@@ -195,9 +195,9 @@ export function TransactionDrawer({
             </div>
 
             <div className="my-4 rounded-xl border border-border-soft p-3 text-xs">
-              <div className="flex items-center justify-between gap-3"><span className={isTransactionReviewed(txn) ? 'text-pos' : 'text-muted'}>{isTransactionAutoReviewed(txn) ? 'Automatically reviewed · Older than four months' : isTransactionReviewed(txn) ? 'Reviewed' : txn.review ? 'Changed since review · Needs review' : 'Needs review'}</span><button className="font-semibold text-brand" onClick={() => setTransactionsReviewed([txn.id], !isTransactionReviewed(txn))}>{isTransactionReviewed(txn) ? 'Undo review' : 'Mark reviewed'}</button></div>
+              <div className="flex items-center justify-between gap-3"><span className={isTransactionReviewed(txn) ? 'text-pos' : 'text-muted'}>{isTransactionAutoReviewed(txn) ? 'Older than four months · treated as reviewed' : isTransactionReviewed(txn) ? 'Reviewed' : txn.review ? 'Changed since you reviewed it' : 'Not marked as reviewed'}</span><button className="font-semibold text-brand" onClick={() => setTransactionsReviewed([txn.id], !isTransactionReviewed(txn))}>{isTransactionReviewed(txn) ? 'Undo review' : 'Mark reviewed'}</button></div>
               {txn.review && <div className="mt-2 text-faint">Last reviewed {new Date(txn.review.reviewedAt).toLocaleString()}</div>}
-              <div className="mt-2 text-faint">Review confirms you checked this transaction. Data-quality warnings remain until corrected.</div>
+              <div className="mt-2 text-faint">Optional. Marking a record as reviewed does not change any calculation.</div>
             </div>
             <div className="mb-3 mt-7 text-sm font-semibold text-muted">Transaction Details</div>
             <div className="grid grid-cols-2 gap-3">
@@ -225,7 +225,7 @@ export function TransactionDrawer({
                 valueClass={txn.amount > 0 ? 'text-pos' : txn.amount < 0 ? 'text-neg' : ''}
               />
               {txn.symbol && <Tile icon={<BarChart3 size={13} />} label="Symbol" value={txn.symbol} />}
-              {txn.units !== 0 && <Tile icon={<BarChart3 size={13} />} label="Units" value={num(txn.units)} />}
+              {txn.units !== 0 && <Tile icon={<BarChart3 size={13} />} label="Units" value={qty(txn.units)} />}
             </div>
             {isClosingSale(txn) && <RealizedPlEditor txn={txn} />}
             {txn.statement && <div className="mt-4 rounded-lg border border-border-soft p-3 text-xs text-muted"><strong className="text-ink">Schwab PDF statement</strong><div className="mt-1">{txn.statement.fileName} · page {txn.statement.page}, row {txn.statement.row}</div><div className="mt-1">Settlement/process date: {txn.statement.date}</div></div>}
@@ -235,7 +235,7 @@ export function TransactionDrawer({
               <Tile icon={<BarChart3 size={13} />} label="GPV on Date" value={usd(detail.summary.gross, { cents: false })} />
               <Tile icon={<Wallet size={13} />} label="Net Equity" value={usd(detail.summary.net, { cents: false })} />
               <Tile icon={<DollarSign size={13} />} label="Cash Balance" value={usd(detail.account?.cash ?? 0)} />
-              {txn.symbol && <Tile icon={<BarChart3 size={13} />} label={`${txn.symbol} Qty`} value={num(detail.qty)} />}
+              {txn.symbol && <Tile icon={<BarChart3 size={13} />} label={`${txn.symbol} Qty`} value={qty(detail.qty)} />}
               {txn.symbol && (
                 <div className="col-span-2">
                   <Tile icon={<TrendingUp size={13} />} label={`${txn.symbol} Value`} value={usd(detail.value)} valueClass={posNeg(detail.value)} />

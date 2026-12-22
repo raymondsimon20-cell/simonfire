@@ -27,6 +27,19 @@ export const DEFAULT_PLAN: PlanBucket[] = [
 export const DEFAULT_KEEP: string[] = DEFAULT_PLAN.flatMap((b) => b.tickers)
 
 // Normalize a ticker for comparison: BRK.B / BRK/B / BRKB all match.
-export const normTicker = (s: string) => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+// Every income and holding calculation normalizes the symbol of every record, so
+// remember results. There are only as many entries as distinct symbols; the cap
+// guards against unusual input.
+const tickers = new Map<string, string>()
+export const normTicker = (s: string) => {
+  const raw = String(s || '')
+  let ticker = tickers.get(raw)
+  if (ticker === undefined) {
+    ticker = raw.toUpperCase().replace(/[^A-Z0-9]/g, '')
+    if (tickers.size >= 5_000) tickers.clear()
+    tickers.set(raw, ticker)
+  }
+  return ticker
+}
 
 export const keepSetOf = (keep: string[]) => new Set(keep.map(normTicker))

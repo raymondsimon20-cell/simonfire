@@ -15,7 +15,7 @@ export function EquityGrowth({ result: r, sample }: { result: Growth; sample: bo
   if (!r.balancesAvailable) return <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-white/[.07] px-4 py-3 text-sm" data-testid="equity-growth">
     <span className="font-medium">Net equity growth</span>
     <span className="text-muted" data-testid="equity-growth-value">More history needed</span>
-    <span className="min-w-0 flex-1 text-xs text-faint">{r.reason}</span>
+    <span className="w-full min-w-0 text-xs text-faint sm:w-auto sm:flex-1">{r.reason}</span>
     <Link to="/history" className="inline-flex items-center gap-1 text-xs text-[#e1c887] hover:underline">Complete historical balances<ArrowUpRight size={13}/></Link>
   </div>
   return <div className="mt-6" data-testid="equity-growth">

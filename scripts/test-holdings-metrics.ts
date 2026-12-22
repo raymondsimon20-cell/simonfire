@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { dividendStats, holdingsWithMetrics, positionMetrics } from '../src/lib/calc'
 import { qty, shortDate, usd, num } from '../src/lib/format'
 import { bucketStats } from '../src/lib/buckets'
+import { dataIssues } from '../src/lib/data-issues'
 import type { Position, Transaction } from '../src/lib/types'
 
 const position = (id: string, accountId: string, symbol: string, extra: Partial<Position> = {}): Position => ({ id, accountId, symbol, name: symbol, shares: 10, avgCost: 5, lastPrice: 6, prevClose: 5.5, dividendsReceived: 99, ...extra })
@@ -32,4 +33,11 @@ assert.equal(qty(45), '45')
 assert.equal(qty(12.34567), '12.3457')
 assert.equal(shortDate('2026-12-22'), 'Dec 22, 2026')
 assert.equal(shortDate('bad'), 'Invalid Date')
+// Only records that can make a total wrong are flagged, never ordinary ones.
+const plain = dividend('i1', 'a', 'QQQY', today, 5)
+const other = (id: string, amount: number): Transaction => ({ ...plain, id, type: 'Other', amount })
+assert.deepEqual(dataIssues([plain, other('i2', 0)]), [])
+assert.deepEqual(dataIssues([plain, { ...plain, id: 'i3' }, dividend('i4', 'a', undefined, today, 1), { ...plain, id: 'i5', type: 'Sell' }, other('i6', -9)]).map(({ key, count }) => [key, count]),
+  [['duplicates', 1], ['missing-symbol', 1], ['missing-pl', 1], ['uncategorized', 1]])
+
 console.log('Holding metrics and formatting tests passed')

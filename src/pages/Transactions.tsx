@@ -1,7 +1,7 @@
 import { useSearchParams } from 'react-router-dom'
 import { AiCategorization } from '../components/AiCategorization'
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Plus, Download, Search, ChevronRight, Trash2, BookmarkPlus } from 'lucide-react'
+import { Check, Plus, Download, Search, ChevronRight, Trash2, BookmarkPlus } from 'lucide-react'
 import { useScoped, useStore } from '../lib/store'
 import { TXN_TYPES } from '../lib/seed'
 import { usd, qty, intfmt, shortDate } from '../lib/format'
@@ -14,7 +14,8 @@ import { TransferMatcher } from '../components/TransferMatcher'
 import type { Transaction } from '../lib/types'
 import { usePersistentState } from '../lib/persistent-state'
 import { dateRangeStart, localISODate } from '../lib/date-range'
-import { automaticReviewCutoff, isTransactionAutoReviewed, isTransactionReviewed, duplicateTransactionIds, isClosingSale } from '../lib/transaction-review'
+import { isTransactionReviewed, duplicateTransactionIds, isClosingSale } from '../lib/transaction-review'
+import { dataIssues, isMissingPl, isMissingSymbol, isUncategorized } from '../lib/data-issues'
 import { SourceBadge } from '../components/SourceBadge'
 import { useConfirmDialog } from '../components/ConfirmDialog'
 import { useMediaQuery } from '../lib/use-media-query'
@@ -22,7 +23,7 @@ import { useMediaQuery } from '../lib/use-media-query'
 const RANGE_LABEL = { '30': 'last 30 days', '90': 'last 90 days', '365': 'last 12 months', all: '' }
 // Looking for a data problem means looking through everything, not only the
 // date range chosen for the rest of the app.
-const PROBLEM_VIEWS = new Set(['duplicates', 'missing-symbol', 'missing-pl'])
+const PROBLEM_VIEWS = new Set(['duplicates', 'missing-symbol', 'missing-pl', 'uncategorized'])
 
 export default function Transactions() {
   const isDesktop = useMediaQuery('(min-width:768px)')
@@ -66,9 +67,7 @@ export default function Transactions() {
   const accName = (id: string) => accounts.find((a) => a.id === id)?.name ?? ''
 
   const duplicateIds = useMemo(() => duplicateTransactionIds(transactions), [transactions])
-  const reviewedCount = useMemo(() => transactions.filter((t) => isTransactionReviewed(t)).length, [transactions])
-  const missingPlCount = useMemo(() => transactions.filter((transaction) => isClosingSale(transaction) && transaction.pl == null).length, [transactions])
-  const missingSymbolCount = useMemo(() => transactions.filter((transaction) => transaction.type === 'Dividend' && !transaction.symbol).length, [transactions])
+  const issues = useMemo(() => dataIssues(transactions), [transactions])
 
   const filtered = useMemo(
     () => {
@@ -79,8 +78,9 @@ export default function Transactions() {
         if (type !== 'all' && t.type !== type) return false
         if (review === 'reviewed' && !isTransactionReviewed(t)) return false
         if (review === 'needs-review' && isTransactionReviewed(t)) return false
-        if (review === 'missing-pl' && !(isClosingSale(t) && t.pl == null)) return false
-        if (review === 'missing-symbol' && !(t.type === 'Dividend' && !t.symbol)) return false
+        if (review === 'missing-pl' && !isMissingPl(t)) return false
+        if (review === 'missing-symbol' && !isMissingSymbol(t)) return false
+        if (review === 'uncategorized' && !isUncategorized(t)) return false
         if (review === 'duplicates' && !duplicateIds.has(t.id)) return false
         if (start && t.date < start) return false
         if (end && t.date > end) return false
@@ -181,7 +181,7 @@ export default function Transactions() {
             <option value="all">All types</option>
             {TXN_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
           </select>
-          <select aria-label="Transaction review" value={review} onChange={(event) => setReview(event.target.value)} className="min-w-0 flex-1 rounded-lg sm:flex-none border border-border bg-surface-2 px-3 py-2 text-sm text-ink outline-none"><option value="all">All records ({transactions.length})</option><option value="needs-review">Needs review ({transactions.length - reviewedCount})</option><option value="reviewed">Reviewed ({reviewedCount})</option><option value="missing-symbol">Dividends missing tickers ({missingSymbolCount})</option><option value="missing-pl">Sales missing P/L ({missingPlCount})</option><option value="duplicates">Potential duplicates ({duplicateIds.size})</option></select>
+          <select aria-label="Transaction review" value={review} onChange={(event) => setReview(event.target.value)} className="min-w-0 flex-1 rounded-lg sm:flex-none border border-border bg-surface-2 px-3 py-2 text-sm text-ink outline-none"><option value="all">All records</option>{issues.map(({ key, count, label }) => <option key={key} value={key}>{count} {label}</option>)}{PROBLEM_VIEWS.has(review) && !issues.some(({ key }) => key === review) && <option value={review}>Nothing left to fix</option>}<option value="reviewed">Marked reviewed</option><option value="needs-review">Not marked reviewed</option></select>
           <span className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
             <input type="date" aria-label="From date" value={from} onChange={(e) => setFrom(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]" />
             <span className="text-faint">–</span>
@@ -221,13 +221,13 @@ export default function Transactions() {
         <label className="flex items-center gap-2"><input type="checkbox" aria-label="Select all filtered transactions" checked={filtered.length > 0 && selectedVisible.length === filtered.length} onChange={(e) => setSelectedIds(e.target.checked ? new Set(filtered.map((t) => t.id)) : new Set())}/> Select all {intfmt(filtered.length)}</label>
         {selectedVisible.length > 0
           ? <><span className="text-muted">{intfmt(selectedVisible.length)} selected</span><Button onClick={() => reviewSelected(true)}>Mark reviewed</Button><Button onClick={() => reviewSelected(false)}>Undo review</Button></>
-          : <span className="text-faint" title="Data-quality warnings still apply. Undo review brings an older record back into the queue.">Records before {shortDate(automaticReviewCutoff())} count as reviewed.</span>}
+          : null}
       </div>
       {isDesktop ? <div className="card overflow-x-auto p-0">
         <table className="w-full min-w-[820px] text-sm">
           <thead>
             <tr className="border-b border-border-soft text-left text-xs text-muted">
-              <th className="px-3 py-3"><span className="sr-only">Select</span></th><th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Review</th><th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Date</th>
+              <th className="px-3 py-3"><span className="sr-only">Select</span></th><th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Date</th>
               <th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Type</th>
               <th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Symbol</th>
               {hasOptions && <th className="px-2.5 py-3 min-[1400px]:px-4 text-right font-medium">Strike</th>}
@@ -247,7 +247,7 @@ export default function Transactions() {
             ))}
           </tbody>
         </table>
-      </div> : <div className="space-y-2">{visibleTransactions.map((t) => <div key={t.id} className="card p-4"><label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selectedIds.has(t.id)} onChange={() => toggleSelected(t.id)}/><ReviewStatus t={t} /></label><button onClick={() => selectTransaction(t)} className="w-full text-left"><div className="flex items-start justify-between gap-3"><div><div className="flex items-center gap-2"><strong>{t.symbol ?? t.type}</strong><SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></div><div className="mt-1 text-xs text-faint">{shortDate(t.date)} · {accName(t.accountId)}</div></div><span className={clsx('num text-sm font-semibold', t.amount >= 0 ? 'text-pos' : 'text-neg')}>{usd(t.amount, { sign: true })}</span></div><div className="mt-2 truncate text-xs text-muted">{t.description}</div>{isClosingSale(t) && <div className="mt-2 flex justify-between text-xs"><span className="text-faint">Realized P/L</span><span className={t.pl == null ? 'text-[#e1c887]' : t.pl >= 0 ? 'text-pos' : 'text-neg'}>{t.pl == null ? 'Needs cost basis' : usd(t.pl, { sign: true })}</span></div>}</button></div>)}</div>}
+      </div> : <div className="space-y-2">{visibleTransactions.map((t) => <div key={t.id} className="card p-4"><label className="mb-3 flex items-center gap-2 text-xs"><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selectedIds.has(t.id)} onChange={() => toggleSelected(t.id)}/><ReviewMark t={t} /></label><button onClick={() => selectTransaction(t)} className="w-full text-left"><div className="flex items-start justify-between gap-3"><div><div className="flex items-center gap-2"><strong>{t.symbol ?? t.type}</strong><SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></div><div className="mt-1 text-xs text-faint">{shortDate(t.date)} · {accName(t.accountId)}</div></div><span className={clsx('num text-sm font-semibold', t.amount >= 0 ? 'text-pos' : 'text-neg')}>{usd(t.amount, { sign: true })}</span></div><div className="mt-2 truncate text-xs text-muted">{t.description}</div>{isClosingSale(t) && <div className="mt-2 flex justify-between text-xs"><span className="text-faint">Realized P/L</span><span className={t.pl == null ? 'text-[#e1c887]' : t.pl >= 0 ? 'text-pos' : 'text-neg'}>{t.pl == null ? 'Needs cost basis' : usd(t.pl, { sign: true })}</span></div>}</button></div>)}</div>}
 
       <div className="mt-3 text-center text-xs text-faint" aria-live="polite">
         Showing {visibleTransactions.length} of {filtered.length} transactions.
@@ -262,9 +262,13 @@ export default function Transactions() {
   )
 }
 
-function ReviewStatus({ t }: { t: Transaction }) {
-  const reviewed = isTransactionReviewed(t)
-  return <span className={reviewed ? 'text-pos' : 'text-faint'} title={t.review ? `Last reviewed ${new Date(t.review.reviewedAt).toLocaleString()}` : undefined}>{isTransactionAutoReviewed(t) ? 'Auto-reviewed' : reviewed ? 'Reviewed' : t.review ? 'Changed' : 'To review'}</span>
+// Only records the user has marked carry a sign; an unmarked record is normal.
+function ReviewMark({ t }: { t: Transaction }) {
+  if (!t.review) return null
+  const when = new Date(t.review.reviewedAt).toLocaleString()
+  return isTransactionReviewed(t)
+    ? <span role="img" aria-label="Reviewed" title={`Reviewed ${when}`}><Check size={13} className="text-pos"/></span>
+    : <span className="text-[10px] text-[#e1c887]" title={`Changed since you reviewed it ${when}`}>Changed</span>
 }
 
 // Memoized so ticking one box or typing a filter does not redraw every row.
@@ -282,8 +286,7 @@ const TransactionRow = memo(function TransactionRow({ t, account, selected, dupl
   return (
     <tr onClick={() => onOpen(t)} className="group cursor-pointer border-b border-border-soft hover:bg-surface-2/40">
       <td className="px-3 py-3" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Select transaction ${t.date} ${t.description}`} checked={selected} onChange={() => onToggle(t.id)}/></td>
-      <td className="whitespace-nowrap px-2.5 py-3 min-[1400px]:px-4 text-xs"><ReviewStatus t={t} /></td>
-      <td className="whitespace-nowrap px-2.5 py-3 min-[1400px]:px-4 text-muted">{shortDate(t.date)}</td>
+      <td className="whitespace-nowrap px-2.5 py-3 min-[1400px]:px-4 text-muted"><span className="inline-flex items-center gap-1.5">{shortDate(t.date)}<ReviewMark t={t} /></span></td>
       <td className="px-2.5 py-3 min-[1400px]:px-4"><Badge>{t.type}</Badge></td>
       <td className="px-2.5 py-3 min-[1400px]:px-4 font-semibold"><span className="flex items-center gap-1.5">{t.symbol ?? '—'}<SourceBadge source={t.dataSource === 'statement' ? 'statement' : t.dataSource === 'csv' ? 'csv' : t.dataSource === 'manual' ? 'manual' : 'api'}/></span></td>
       {hasOptions && <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right text-faint">{t.strike != null ? usd(t.strike) : '–'}</td>}

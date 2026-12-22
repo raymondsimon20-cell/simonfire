@@ -38,7 +38,7 @@ export function IncomePerformance({ points, transactions, sample = false, record
       </div>
     </details>
     <p className="mt-4 text-xs leading-5 text-faint">Cash figures use recorded transactions. Capital results are estimates from reconstructed stock/ETF and cash values; historical option valuations, accrued income, and changes in margin debt are not captured. Full-account capital preservation cannot be confirmed from this history. Compare the same dates with Schwab’s investment change.</p>
-    {r.needsReview > 0 && <p className="mt-2 text-xs text-[#f0a94a]">Review {r.needsReview} transfer, corporate-action, or uncategorized record(s); their treatment may affect this estimate.</p>}
+    {r.needsReview > 0 && <p className="mt-2 text-xs text-faint">Includes {r.needsReview} transfer, corporate-action, or uncategorized record(s) whose treatment may affect this estimate.</p>}
   </section>
 }
 

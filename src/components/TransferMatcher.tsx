@@ -19,7 +19,7 @@ export function TransferMatcher({ onSelect }: { onSelect: (t: Transaction) => vo
     return { pairs: fundingTransfers(data.transactions).pairs.sort((a, b) => b.outgoing.date.localeCompare(a.outgoing.date)), suggestions, unmatched: unmatchedTransfers(data.transactions, suggested) }
   }, [data.transactions])
   const todo = suggestions.length + unmatched.length
-  const [open, setOpen] = useState(todo > 0)
+  const [open, setOpen] = useState(false)
   const [limit, setLimit] = useState(10)
   const notTransfer = (out: Transaction, deposit: Transaction) => { reviewFunding(out.id, 'external'); reviewFunding(deposit.id, 'external') }
 
@@ -28,7 +28,7 @@ export function TransferMatcher({ onSelect }: { onSelect: (t: Transaction) => vo
       <ArrowLeftRight size={17} className="text-brand" />
       <div className="min-w-0">
         <h2 className="text-sm font-semibold">Transfers between your accounts</h2>
-        <p className="text-xs text-muted">{pairs.length} matched · not counted as spending{todo > 0 && <span className="text-[#e7c88f]"> · {todo} to review</span>}</p>
+        <p className="text-xs text-muted">{pairs.length} matched · not counted as spending{todo > 0 && ` · ${todo} not matched`}</p>
       </div>
       <ChevronRight size={16} className={clsx('ml-auto text-faint transition-transform', open && 'rotate-90')} />
     </summary>

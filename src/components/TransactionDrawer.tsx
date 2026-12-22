@@ -195,9 +195,9 @@ export function TransactionDrawer({
             </div>
 
             <div className="my-4 rounded-xl border border-border-soft p-3 text-xs">
-              <div className="flex items-center justify-between gap-3"><span className={isTransactionReviewed(txn) ? 'text-pos' : 'text-muted'}>{isTransactionAutoReviewed(txn) ? 'Automatically reviewed · Older than four months' : isTransactionReviewed(txn) ? 'Reviewed' : txn.review ? 'Changed since review · Needs review' : 'Needs review'}</span><button className="font-semibold text-brand" onClick={() => setTransactionsReviewed([txn.id], !isTransactionReviewed(txn))}>{isTransactionReviewed(txn) ? 'Undo review' : 'Mark reviewed'}</button></div>
+              <div className="flex items-center justify-between gap-3"><span className={isTransactionReviewed(txn) ? 'text-pos' : 'text-muted'}>{isTransactionAutoReviewed(txn) ? 'Older than four months · treated as reviewed' : isTransactionReviewed(txn) ? 'Reviewed' : txn.review ? 'Changed since you reviewed it' : 'Not marked as reviewed'}</span><button className="font-semibold text-brand" onClick={() => setTransactionsReviewed([txn.id], !isTransactionReviewed(txn))}>{isTransactionReviewed(txn) ? 'Undo review' : 'Mark reviewed'}</button></div>
               {txn.review && <div className="mt-2 text-faint">Last reviewed {new Date(txn.review.reviewedAt).toLocaleString()}</div>}
-              <div className="mt-2 text-faint">Review confirms you checked this transaction. Data-quality warnings remain until corrected.</div>
+              <div className="mt-2 text-faint">Optional. Marking a record as reviewed does not change any calculation.</div>
             </div>
             <div className="mb-3 mt-7 text-sm font-semibold text-muted">Transaction Details</div>
             <div className="grid grid-cols-2 gap-3">

@@ -15,7 +15,6 @@ import { brokerageDate } from '../lib/balance-snapshots'
 import { DEFAULT_INCOME_PLAN, useInternalTransferIds, useScoped, useStore } from '../lib/store'
 import type { Account, IncomePlan, Transaction } from '../lib/types'
 import { averagePortfolioSpending, spendingExclusionKey } from '../lib/spending'
-import { isClosingSale } from '../lib/transaction-review'
 import clsx from 'clsx'
 
 const localToday = () => {
@@ -23,7 +22,8 @@ const localToday = () => {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
 }
 
-type Action = { tone: 'danger' | 'warn' | 'good'; title: string; detail: string; to: string }
+const STALE_SYNC_MS = 3 * 86_400_000
+type Action = { tone: 'danger' | 'warn' | 'info' | 'good'; title: string; detail: string; to: string }
 
 export function PlanHealth() {
   const { data, setIncomePlan, dateRange } = useStore()
@@ -53,28 +53,21 @@ export function PlanHealth() {
     }, { symbol: '', value: 0 })
     const concentration = summary.gross > 0 ? largest.value / summary.gross : 0
     const highRiskWeight = buckets.buckets['High Yield'].weight + buckets.buckets.Leveraged.weight
-    const unassigned = transactions.filter((transaction) => transaction.type === 'Dividend' && !transaction.symbol).length
-    const uncategorized = transactions.filter((transaction) => transaction.type === 'Other').length
-    const missingPl = transactions.filter((transaction) => isClosingSale(transaction) && transaction.pl == null).length
     const pendingRolls = (data.hedgeRolls ?? []).filter((roll) => !['closed', 'rolled'].includes(roll.status)).length
-    const syncedDate = lastSyncAt.slice(0, 10)
-    const stale = !syncedDate || syncedDate < localToday()
+    // A weekend without a sync is normal; several days without one is not.
+    const stale = !lastSyncAt || Date.now() - Date.parse(lastSyncAt) > STALE_SYNC_MS
     const actions: Action[] = []
     if (!plan.annualW2Target || !plan.monthlySpending) actions.push({ tone: 'warn', title: 'Finish income-plan assumptions', detail: 'Enter your W-2 target and monthly spending so coverage has a meaningful goal.', to: '#plan-settings' })
     if (stale) actions.push({ tone: 'warn', title: 'Refresh portfolio data', detail: `The last portfolio sync was ${relTime(lastSyncAt)}.`, to: '/connections' })
-    if (unassigned) actions.push({ tone: 'warn', title: `Assign ${unassigned} dividend payment${unassigned === 1 ? '' : 's'}`, detail: 'Missing symbols reduce the accuracy of payer-level projections.', to: '/dividends' })
-    if (uncategorized) actions.push({ tone: 'warn', title: `Review ${uncategorized} uncategorized transaction${uncategorized === 1 ? '' : 's'}`, detail: 'Cash flow and return calculations depend on transaction type.', to: '/transactions' })
-    if (missingPl) actions.push({ tone: 'warn', title: `Complete P/L for ${missingPl} sale${missingPl === 1 ? '' : 's'}`, detail: 'No usable purchase cost was available for these sales.', to: '/transactions' })
     if (summary.equityPct * 100 < plan.marginEquityAlertPct) actions.push({ tone: 'danger', title: `Margin equity is below ${pct(plan.marginEquityAlertPct)}`, detail: `${pct(summary.equityPct * 100)} of gross assets are owned after margin debt.`, to: '/protection' })
     if (concentration * 100 > plan.concentrationAlertPct) actions.push({ tone: 'warn', title: `Review ${largest.symbol} concentration`, detail: `${pct(concentration * 100)} of gross portfolio value is in one position.`, to: '/positions' })
-    // During accumulation, income coverage is progress toward independence,
-    // not an immediate failure condition while wages fund purchases.
-    if (highRiskWeight > .5) actions.push({ tone: 'warn', title: 'Review income concentration', detail: `${pct(highRiskWeight * 100)} is classified as High Yield or Leveraged.`, to: '/allocation' })
+    // Part of a high-income strategy, so it is listed but never the next step.
+    if (highRiskWeight > .5) actions.push({ tone: 'info', title: 'Income concentration', detail: `${pct(highRiskWeight * 100)} is classified as High Yield or Leveraged.`, to: '/allocation' })
     if (pendingRolls) actions.push({ tone: 'warn', title: `Review ${pendingRolls} protective-put item${pendingRolls === 1 ? '' : 's'}`, detail: 'Confirm current order status and the next required roll step.', to: '/allocation' })
-    if (!actions.length) actions.push({ tone: 'good', title: 'No immediate data issues', detail: 'Your plan inputs and portfolio records pass the current checks.', to: '/month-close' })
-    const priority = { danger: 0, warn: 1, good: 2 }
+    if (!actions.length) actions.push({ tone: 'good', title: 'Nothing needs you right now', detail: 'Your plan inputs, margin, and position limits pass the current checks.', to: '/month-close' })
+    const priority = { danger: 0, warn: 1, info: 2, good: 3 }
     actions.sort((a, b) => priority[a.tone] - priority[b.tone])
-    return { summary, dividends, observedSpending, afterTaxMonthly, carryingCostsMonthly, spendableMonthly, stressedMonthly, w2Coverage, spendingCoverage, cashRunway, unassigned, uncategorized, missingPl, actions }
+    return { summary, dividends, observedSpending, afterTaxMonthly, carryingCostsMonthly, spendableMonthly, stressedMonthly, w2Coverage, spendingCoverage, cashRunway, actions }
   }, [accounts, data.hedgeRolls, data.spendingExclusions, internalIds, lastSyncAt, plan, positions, scope, transactions])
 
   // Time-weighted return over the window chosen in the header. The label states
@@ -132,7 +125,7 @@ export function PlanHealth() {
           className="col-span-2 border-white/[.06] sm:col-span-4 sm:border-t lg:col-span-1 lg:border-t-0"
         />
       </div>
-      {model.actions[0]&&<Link to={model.actions[0].to} onClick={()=>{if(model.actions[0].to.startsWith('#'))setEditing(true)}} className="mt-4 flex items-center gap-3 rounded-xl border border-brand/20 bg-brand/5 p-3 text-sm hover:bg-brand/10"><span className={model.actions[0].tone==='danger'?'text-neg':'text-brand'}>{model.actions[0].tone==='good'?<CheckCircle2 size={18}/>:<AlertTriangle size={18}/>}</span><span className="min-w-0 flex-1"><span className="block text-[10px] font-semibold uppercase tracking-wider text-muted">Your next step</span><span className="mt-0.5 block font-medium">{model.actions[0].title}</span></span><ArrowUpRight size={16} className="shrink-0 text-brand"/></Link>}
+      {(model.actions[0].tone==='danger'||model.actions[0].tone==='warn')&&<Link to={model.actions[0].to} onClick={()=>{if(model.actions[0].to.startsWith('#'))setEditing(true)}} className="mt-4 flex items-center gap-3 rounded-xl border border-brand/20 bg-brand/5 p-3 text-sm hover:bg-brand/10"><span className={model.actions[0].tone==='danger'?'text-neg':'text-brand'}><AlertTriangle size={18}/></span><span className="min-w-0 flex-1"><span className="block text-[10px] font-semibold uppercase tracking-wider text-muted">Your next step</span><span className="mt-0.5 block font-medium">{model.actions[0].title}</span></span><ArrowUpRight size={16} className="shrink-0 text-brand"/></Link>}
       <EquityGrowth result={growth} sample={data.source === 'sample'}/>
       <details className="mt-4 rounded-xl border border-white/[.07] p-4" open={incomeOpen} onToggle={e=>setIncomeOpen(e.currentTarget.open)}><summary className="cursor-pointer text-sm font-medium">Income breakdown & performance details <span className="num ml-2 text-muted">{usd(earnings.net,{sign:true})} net this period</span></summary>{incomeOpen&&<>
       <div className="mt-3 rounded-xl bg-white/[.03] p-4 text-sm">
@@ -162,9 +155,9 @@ export function PlanHealth() {
       </div>
       {audit && <MetricAudit kind={audit} plan={plan} model={model} accounts={accounts} transactions={transactions} exclusions={data.spendingExclusions ?? []}/>}
     </div>
-    <details className="border-t border-white/[.06]"><summary className="cursor-pointer px-5 py-4 text-sm font-medium text-muted sm:px-7">All next steps ({model.actions.length}) & data sources</summary><div className="grid lg:grid-cols-[1.15fr_.85fr]">
-      <div className="p-5 sm:p-7 lg:border-r lg:border-white/[.06]"><div className="flex items-center justify-between"><h2 className="font-semibold">What needs attention</h2><span className="text-xs text-faint">Highest priority first</span></div><div className="mt-3 space-y-2">{model.actions.map((action) => <Link key={action.title} to={action.to} onClick={() => action.to.startsWith('#') && setEditing(true)} className="group flex items-start gap-3 rounded-xl border border-white/[.06] bg-black/10 p-3 hover:bg-white/[.035]">{action.tone === 'good' ? <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-pos"/> : <AlertTriangle size={17} className={clsx('mt-0.5 shrink-0', action.tone === 'danger' ? 'text-neg' : 'text-[#e1c887]')}/>}<span className="min-w-0 flex-1"><span className="block text-sm font-medium">{action.title}</span><span className="mt-0.5 block text-xs text-faint">{action.detail}</span></span><ArrowUpRight size={14} className="mt-0.5 shrink-0 text-faint group-hover:text-brand"/></Link>)}</div></div>
-      <div className="p-5 sm:p-7"><div className="flex items-center gap-2"><Database size={16} className="text-[#5aa2ff]"/><h2 className="font-semibold">Can I trust this view?</h2></div><div className="mt-4 space-y-3 text-xs"><TrustRow label="Portfolio value and cash" value={data.source === 'live' ? 'Schwab reported' : data.source === 'imported' ? 'CSV imported' : 'Sample data'} good={data.source === 'live'}/><TrustRow label="Annual dividend run rate" value={`${pct(model.dividends.forwardCoverage * 100)} Schwab coverage`} good={model.dividends.forwardCoverage >= .8}/><TrustRow label="Unassigned dividends" value={String(model.unassigned)} good={!model.unassigned}/><TrustRow label="Uncategorized transactions" value={String(model.uncategorized)} good={!model.uncategorized}/><TrustRow label="Sales missing cost basis" value={String(model.missingPl)} good={!model.missingPl}/></div><div className="mt-5 rounded-xl border border-white/[.06] bg-black/10 p-3 text-xs leading-5 text-faint">Reported values come directly from the connected source. Calculated values combine reported records. Estimated values depend on the assumptions above and may differ from taxes or future distributions. Spending coverage tracks progress toward income independence; it is not a requirement while you are still accumulating.</div></div>
+    <details className="border-t border-white/[.06]"><summary className="cursor-pointer px-5 py-4 text-sm font-medium text-muted sm:px-7">Plan checks & data sources</summary><div className="grid lg:grid-cols-[1.15fr_.85fr]">
+      <div className="p-5 sm:p-7 lg:border-r lg:border-white/[.06]"><div className="flex items-center justify-between"><h2 className="font-semibold">Plan checks</h2><span className="text-xs text-faint">Highest priority first</span></div><div className="mt-3 space-y-2">{model.actions.map((action) => <Link key={action.title} to={action.to} onClick={() => action.to.startsWith('#') && setEditing(true)} className="group flex items-start gap-3 rounded-xl border border-white/[.06] bg-black/10 p-3 hover:bg-white/[.035]">{action.tone === 'good' ? <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-pos"/> : <AlertTriangle size={17} className={clsx('mt-0.5 shrink-0', action.tone === 'danger' ? 'text-neg' : action.tone === 'info' ? 'text-faint' : 'text-[#e1c887]')}/>}<span className="min-w-0 flex-1"><span className="block text-sm font-medium">{action.title}</span><span className="mt-0.5 block text-xs text-faint">{action.detail}</span></span><ArrowUpRight size={14} className="mt-0.5 shrink-0 text-faint group-hover:text-brand"/></Link>)}</div></div>
+      <div className="p-5 sm:p-7"><div className="flex items-center gap-2"><Database size={16} className="text-[#5aa2ff]"/><h2 className="font-semibold">Can I trust this view?</h2></div><div className="mt-4 space-y-3 text-xs"><TrustRow label="Portfolio value and cash" value={data.source === 'live' ? 'Schwab reported' : data.source === 'imported' ? 'CSV imported' : 'Sample data'} good={data.source === 'live'}/><TrustRow label="Annual dividend run rate" value={`${pct(model.dividends.forwardCoverage * 100)} Schwab coverage`} good={model.dividends.forwardCoverage >= .8}/></div><div className="mt-5 rounded-xl border border-white/[.06] bg-black/10 p-3 text-xs leading-5 text-faint">Reported values come directly from the connected source. Calculated values combine reported records. Estimated values depend on the assumptions above and may differ from taxes or future distributions. Spending coverage tracks progress toward income independence; it is not a requirement while you are still accumulating.</div></div>
     </div></details>
   </section>
 }

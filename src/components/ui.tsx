@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
+import { pct, posNeg, usd } from '../lib/format'
 
 // ---- KPI card with tinted icon tile ----
 export type Tile = 'green' | 'blue' | 'orange' | 'purple' | 'teal' | 'red'
@@ -174,6 +175,17 @@ export function Button({
     >
       {children}
     </button>
+  )
+}
+
+// Dollar change with its percentage stacked underneath, so wide tables fit
+// without scrolling sideways. Pass null when a figure does not apply.
+export function ChangeCell({ amount, pctValue, className = 'px-4 py-3' }: { amount: number | null; pctValue: number | null; className?: string }) {
+  return (
+    <td className={clsx('num whitespace-nowrap text-right leading-tight', className, amount == null ? 'text-faint' : posNeg(amount))}>
+      {amount == null ? '—' : usd(amount, { sign: true })}
+      {pctValue != null && <span className="block text-[11px] opacity-70">{pct(pctValue, { sign: true })}</span>}
+    </td>
   )
 }
 

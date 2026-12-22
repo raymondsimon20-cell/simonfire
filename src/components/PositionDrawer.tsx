@@ -16,7 +16,7 @@ import type { Position } from '../lib/types'
 import { useStore } from '../lib/store'
 import { positionDividends, positionMetrics } from '../lib/calc'
 import { normTicker } from '../lib/plan'
-import { usd, pct, num, posNeg } from '../lib/format'
+import { usd, pct, qty, posNeg } from '../lib/format'
 import clsx from 'clsx'
 import { BucketBadge } from './HoldingCell'
 import { bucketOf } from '../lib/buckets'
@@ -131,7 +131,7 @@ export function PositionDrawer({
             {/* Position Summary */}
             <Section title="Position Summary" />
             <div className="grid grid-cols-2 gap-3">
-              <Stat icon={<BarChart3 size={13} />} label={<span className="flex items-center gap-1.5">Shares <SourceBadge source="api"/></span>} value={num(p.shares)} />
+              <Stat icon={<BarChart3 size={13} />} label={<span className="flex items-center gap-1.5">Shares <SourceBadge source="api"/></span>} value={qty(p.shares)} />
               <Stat icon={<DollarSign size={13} />} label={<span className="flex items-center gap-1.5">Price <SourceBadge source="api"/></span>} value={usd(p.lastPrice)} />
               <div className="col-span-2">
                 <Stat icon={<Calendar size={13} />} label="Market Value" value={usd(detail.m.value)} />

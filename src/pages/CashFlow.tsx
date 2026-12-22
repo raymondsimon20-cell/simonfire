@@ -13,7 +13,7 @@ import {
 } from 'lucide-react'
 import { useInternalTransferIds, useScoped, useStore } from '../lib/store'
 import { cashFlow } from '../lib/calc'
-import { usd, pct, shortDate } from '../lib/format'
+import { usd, pct, shortDate, dayMonth } from '../lib/format'
 import { KpiCard, PageHeader, Button, Badge } from '../components/ui'
 import { AddContributionModal } from '../components/AddContributionModal'
 import { SignedBars } from '../components/Charts'
@@ -41,6 +41,7 @@ export default function CashFlow() {
   const internalIds = useInternalTransferIds()
   const [category, setCategory] = usePersistentState('simonfire.cash-flow.category', 'all')
   const [modal, setModal] = useState(false)
+  const [rowLimit, setRowLimit] = useState(100)
 
   const from = RANGES[dateRange].days ? shift(TODAY, RANGES[dateRange].days! - 1) : transactions.reduce((min, transaction) => transaction.date < min ? transaction.date : min, TODAY)
   const accName = (id: string) => accounts.find((a) => a.id === id)?.name ?? ''
@@ -51,16 +52,12 @@ export default function CashFlow() {
   )
   const cf = useMemo(() => cashFlow(scopedTxns, from, TODAY, internalIds), [scopedTxns, from, internalIds])
 
-  const dailyData = cf.daily.map((d) => ({
-    label: new Date(d.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-    net: d.net,
-  }))
+  const dailyData = useMemo(() => cf.daily.map((d) => ({ label: dayMonth(d.date), net: d.net })), [cf])
 
   const detailRows = useMemo(
     () =>
       scopedTxns
-        .filter((t) => t.date >= from && t.date <= TODAY)
-        .slice(0, 200),
+        .filter((t) => t.date >= from && t.date <= TODAY),
     [scopedTxns, from],
   )
 
@@ -161,7 +158,7 @@ export default function CashFlow() {
             </tr>
           </thead>
           <tbody>
-            {detailRows.map((t) => (
+            {detailRows.slice(0, rowLimit).map((t) => (
               <tr key={t.id} className="border-b border-border-soft hover:bg-surface-2/40">
                 <td className="whitespace-nowrap px-5 py-3 text-muted">{shortDate(t.date)}</td>
                 <td className="max-w-[280px] truncate px-5 py-3">{t.description}</td>
@@ -182,6 +179,7 @@ export default function CashFlow() {
             )}
           </tbody>
         </table>
+        {detailRows.length > rowLimit && <p className="p-4 text-center text-xs text-faint">Showing {rowLimit} of {detailRows.length}. <button onClick={() => setRowLimit(rowLimit + 200)} className="font-semibold text-brand">Load more</button></p>}
       </div>
 
       <AddContributionModal open={modal} onClose={() => setModal(false)} />

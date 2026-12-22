@@ -82,6 +82,12 @@ body {
   background-clip: content-box;
 }
 
+/* Cards are padded unless a page sets its own padding utility (p-0, p-4…), which
+   wins because utilities come after this layer. */
+@layer components {
+  .card { padding: 1.25rem; }
+}
+
 /* Utility: subtle card */
 .card {
   background: linear-gradient(145deg, rgba(17, 23, 32, 0.96), rgba(12, 16, 23, 0.98));

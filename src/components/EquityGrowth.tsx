@@ -11,16 +11,23 @@ import { FundingAudit } from './FundingAudit'
 export function EquityGrowth({ result: r, sample }: { result: Growth; sample: boolean }) {
   const available = r.totalGrowth != null
   const [selected, setSelected] = useState<Transaction | null>(null)
+  // Nothing measurable yet: one line and the way to fix it, not a headline.
+  if (!r.balancesAvailable) return <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-white/[.07] px-4 py-3 text-sm" data-testid="equity-growth">
+    <span className="font-medium">Net equity growth</span>
+    <span className="text-muted" data-testid="equity-growth-value">More history needed</span>
+    <span className="min-w-0 flex-1 text-xs text-faint">{r.reason}</span>
+    <Link to="/history" className="inline-flex items-center gap-1 text-xs text-[#e1c887] hover:underline">Complete historical balances<ArrowUpRight size={13}/></Link>
+  </div>
   return <div className="mt-6" data-testid="equity-growth">
     <div className="flex flex-wrap items-center gap-2 text-[10px] uppercase tracking-[.14em] text-[#d8bd7a]">
       <span>Accumulation progress</span><span className="rounded-full border border-white/10 px-2 py-1 text-faint">{sample ? 'Sample data' : !available ? 'Incomplete history' : r.balanceEstimated ? 'Includes saved balances' : 'Recorded statements'}</span>
     </div>
     <h2 className="mt-3 text-xl font-medium tracking-tight sm:text-2xl">Net equity growth after spending</h2>
     <p className="mt-1 text-sm text-muted">Includes W-2 contributions and portfolio results · margin debt already deducted</p>
-    <div className={clsx('num mt-4 break-words font-semibold tracking-[-.045em]',available?'text-4xl sm:text-6xl':'text-sm text-muted', available && posNeg(r.totalGrowth!))} data-testid="equity-growth-value">{available ? usd(r.totalGrowth!, { sign: true }) : 'More history needed'}</div>
+    <div className={clsx('num mt-4 break-words font-semibold tracking-[-.045em]',available?'text-3xl sm:text-5xl':'text-sm text-muted', available && posNeg(r.totalGrowth!))} data-testid="equity-growth-value">{available ? usd(r.totalGrowth!, { sign: true }) : 'More history needed'}</div>
     {r.from && <p className="mt-3 text-xs text-muted">{shortDate(r.from)} – {shortDate(r.to)} · recorded months in the selected range</p>}
     <p className="mt-3 max-w-3xl text-sm leading-6 text-muted">{!available ? r.reason : r.totalGrowth! > .005 ? 'Your net equity grew after recorded spending and costs, with new contributions included.' : r.totalGrowth! < -.005 ? 'Your net equity declined after recorded spending and costs, even with new contributions included.' : 'Your net equity held steady after recorded spending and costs, with new contributions included.'}</p>
-    {r.balancesAvailable ? <>
+    <>
       <div className="mt-5 grid gap-3 sm:grid-cols-2">
         {([['Ending net equity', r.ending], ['Less starting net equity', r.beginning]] as const).map(([label, value]) => <div key={label} className="rounded-xl border border-white/[.07] bg-black/20 px-4 py-3"><div className="text-[11px] text-muted">{label}</div><div className="num mt-1 text-lg font-medium">{usd(value)}</div></div>)}
       </div>
@@ -42,8 +49,8 @@ export function EquityGrowth({ result: r, sample }: { result: Growth; sample: bo
       </details>
       <FundingAudit result={r} onSelect={setSelected}/>
       {r.notes.length>0&&<details className="mt-3 text-xs text-muted"><summary className="cursor-pointer">Source and matching notes</summary>{r.notes.map(note=><p key={note} className="mt-2 leading-5">{note}</p>)}</details>}
-    </> : null}
-    <Link to="/history" className="mt-3 inline-flex items-center gap-1 text-xs text-[#e1c887] hover:underline">{r.balancesAvailable ? 'Review historical balances' : 'Complete historical balances'}<ArrowUpRight size={13}/></Link>
+    </>
+    <Link to="/history" className="mt-3 inline-flex items-center gap-1 text-xs text-[#e1c887] hover:underline">Review historical balances<ArrowUpRight size={13}/></Link>
     {selected && <TransactionDrawer txn={selected} onClose={() => setSelected(null)}/>}
   </div>
 }

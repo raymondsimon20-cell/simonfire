@@ -2,7 +2,7 @@ import { Fragment, useMemo, useState } from 'react'
 import { Search, ArrowUpRight, ArrowDownRight, RefreshCcw, ArrowLeftRight, ChevronDown, Plus, X, Tags, Trash2, ListChecks, Check } from 'lucide-react'
 import { useScoped, useStore } from '../lib/store'
 import { ledgerKpis, groupByMonth } from '../lib/calc'
-import { usd, num, shortDate, monthLabel } from '../lib/format'
+import { usd, qty, shortDate, monthLabel } from '../lib/format'
 import { KpiCard, PageHeader, Badge, Button } from '../components/ui'
 import { TransactionDrawer } from '../components/TransactionDrawer'
 import type { Transaction, TxnType } from '../lib/types'
@@ -56,11 +56,11 @@ export default function Ledger() {
       <CategoryCleanup />
 
       <div className="card mb-4 flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-2 text-sm text-muted">
+        <label className="flex w-full min-w-0 items-center gap-2 text-sm text-muted sm:w-auto">
           Date:
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]" />
+          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]" />
           <span className="text-faint">–</span>
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]" />
+          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2 py-2 text-sm outline-none [color-scheme:dark]" />
         </label>
         <select value={category} onChange={(e) => setCategory(e.target.value)} className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-ink outline-none">
           <option value="all">Category</option>
@@ -439,7 +439,7 @@ function LedgerRow({
       <td className={clsx('num px-4 py-3 text-right font-medium', t.amount > 0 ? 'text-pos' : t.amount < 0 ? 'text-neg' : 'text-faint')}>
         {t.amount === 0 ? usd(0) : usd(t.amount, { sign: true })}
       </td>
-      <td className="num px-4 py-3 text-right">{num(t.units)}</td>
+      <td className="num px-4 py-3 text-right">{t.units ? qty(t.units) : '—'}</td>
       <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
         <div className="flex flex-wrap items-center gap-1">
           {t.tags.map((tag) => (

@@ -8,9 +8,10 @@ const normalize = (text: string) => text.trim().toUpperCase().replace(/\s+/g, ' 
 // even when Schwab returns them in a different order on the next sync.
 export function transactionOverrideKeys(transactions: Transaction[], accounts: Account[]) {
   const counts = new Map<string, number>()
+  const accountKeys = new Map<string, string>()
+  for (const account of accounts) if (!accountKeys.has(account.id)) accountKeys.set(account.id, `${account.broker}:${account.mask.replace(/\D/g, '')}`)
   return transactions.map((row) => {
-    const account = accounts.find((item) => item.id === row.accountId)
-    const accountKey = account ? `${account.broker}:${account.mask.replace(/\D/g, '')}` : row.accountId
+    const accountKey = accountKeys.get(row.accountId) ?? row.accountId
     const fingerprint = JSON.stringify([accountKey, row.date, normalize(row.symbol ?? ''), normalize(row.description), row.amount.toFixed(2), row.units.toFixed(6)])
     const occurrence = counts.get(fingerprint) ?? 0
     counts.set(fingerprint, occurrence + 1)
@@ -44,6 +45,7 @@ export function recordTransactionOverride(transactions: Transaction[], accounts:
 }
 
 export function applyTransactionOverrides(transactions: Transaction[], accounts: Account[], overrides: Overrides = {}) {
+  if (!Object.keys(overrides).length) return
   const keys = transactionOverrideKeys(transactions, accounts)
   transactions.forEach((row, index) => {
     const { primary, legacy, statement } = keys[index]
@@ -62,11 +64,13 @@ export function applyTransactionOverrides(transactions: Transaction[], accounts:
 // Recover edits still present in browsers that used the old row-only format.
 export function migrateTransactionOverrides(transactions: Transaction[], accounts: Account[], overrides: Overrides = {}): Overrides {
   const migrated = { ...overrides }
+  const edited = (row: Transaction) => row.classificationSource === 'manual' || row.symbolSource === 'manual' || row.duplicateReviewed || row.fundingReview
+  if (!transactions.some(edited)) return migrated
   const keys = transactionOverrideKeys(transactions, accounts)
   transactions.forEach((row, index) => {
     const { primary, legacy } = keys[index]
     if (migrated[primary] || migrated[legacy]) return
-    if (row.classificationSource !== 'manual' && row.symbolSource !== 'manual' && !row.duplicateReviewed && !row.fundingReview) return
+    if (!edited(row)) return
     migrated[primary] = { updatedAt: '1970-01-01T00:00:00.000Z',
       ...(row.classificationSource === 'manual' ? { type: row.type } : {}),
       ...(row.symbolSource === 'manual' && row.symbol ? { symbol: row.symbol } : {}),

@@ -23,7 +23,8 @@ export function AiCategorization({ transactions, selectedIds }: { transactions: 
     return row && aiCategoryFingerprint(row) === fingerprint
   }).map(([id]) => id))
   const [message, setMessage] = useState('')
-  const candidates = selectedIds.length ? transactions.filter((t) => selectedIds.includes(t.id) && !skipped.has(t.id)) : transactions.filter((t) => ['Other', 'Transfer'].includes(t.type) && !['manual', 'rule'].includes(t.classificationSource ?? '') && !isTransactionReviewed(t) && !skipped.has(t.id))
+  const chosen = new Set(selectedIds)
+  const candidates = selectedIds.length ? transactions.filter((t) => chosen.has(t.id) && !skipped.has(t.id)) : transactions.filter((t) => ['Other', 'Transfer'].includes(t.type) && !['manual', 'rule'].includes(t.classificationSource ?? '') && !isTransactionReviewed(t) && !skipped.has(t.id))
   const run = async () => {
     const batch = candidates.slice(0, AI_BATCH_SIZE)
     if (!batch.length) return
@@ -46,8 +47,8 @@ export function AiCategorization({ transactions, selectedIds }: { transactions: 
     setMessage(accepted ? 'Category saved. Review status remains separate.' : 'Suggestion skipped. The transaction is unchanged.')
   }
   return <section className="card mb-4 p-4" aria-label="AI categorization">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="font-semibold">Let AI help categorize</h2><p className="mt-1 text-xs text-muted">{selectedIds.length ? `${candidates.length} selected transactions` : `${candidates.length} recent unresolved transactions in this view`}. Review up to {AI_BATCH_SIZE} suggestions at a time.</p></div><Button onClick={run} disabled={busy || !candidates.length || !!suggestions.length}>{busy ? 'Finding categories…' : selectedIds.length ? 'Suggest for selected' : 'Suggest categories'}</Button></div>
-    <p className="mt-3 text-xs text-faint">Requesting suggestions sends descriptions (with long numeric references redacted), symbols, amounts, units, and current categories to OpenAI. Account, balance, and date fields are excluded. Nothing changes until you accept. Confidence is the AI’s assessment, not a guarantee.</p>
+    <div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0 flex-1"><h2 className="text-sm font-semibold">Categorize with AI <span className="font-normal text-muted">· {selectedIds.length ? `${candidates.length} selected` : `${candidates.length} uncategorized in this view`}</span></h2><p className="mt-0.5 text-xs text-muted">Sends descriptions, symbols, amounts, units and current categories to OpenAI. Nothing changes until you accept.</p></div><Button onClick={run} disabled={busy || !candidates.length || !!suggestions.length}>{busy ? 'Finding categories…' : selectedIds.length ? 'Suggest for selected' : 'Suggest categories'}</Button></div>
+    <details className="mt-2 text-xs text-faint"><summary className="cursor-pointer">What is sent</summary><p className="mt-1">Up to {AI_BATCH_SIZE} transactions at a time. Long numeric references are redacted, and account, balance and date fields are excluded. Confidence is the AI’s assessment, not a guarantee.</p></details>
     {(saveError || skippedSaveError) && <p role="alert" className="mt-3 text-xs text-neg">This browser could not save pending suggestions. Keep this page open and check browser storage.</p>}
     {error && <p role="alert" className="mt-3 text-xs text-neg">{error}</p>}
     {skipped.size > 0 && <button onClick={() => setSavedSkipped((previous) => ({ ...previous, [cacheScope]: {} }))} className="mt-3 text-xs font-semibold text-brand">Include previously skipped suggestions again</button>}

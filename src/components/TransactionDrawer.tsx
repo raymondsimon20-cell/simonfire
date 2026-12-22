@@ -18,7 +18,7 @@ import {
 import type { Transaction, TxnType } from '../lib/types'
 import { useStore } from '../lib/store'
 import { portfolioSummary } from '../lib/calc'
-import { usd, num, shortDate, posNeg } from '../lib/format'
+import { usd, qty, shortDate, posNeg } from '../lib/format'
 import { Badge } from './ui'
 import clsx from 'clsx'
 import { spendingExclusionKey } from '../lib/spending'
@@ -225,7 +225,7 @@ export function TransactionDrawer({
                 valueClass={txn.amount > 0 ? 'text-pos' : txn.amount < 0 ? 'text-neg' : ''}
               />
               {txn.symbol && <Tile icon={<BarChart3 size={13} />} label="Symbol" value={txn.symbol} />}
-              {txn.units !== 0 && <Tile icon={<BarChart3 size={13} />} label="Units" value={num(txn.units)} />}
+              {txn.units !== 0 && <Tile icon={<BarChart3 size={13} />} label="Units" value={qty(txn.units)} />}
             </div>
             {isClosingSale(txn) && <RealizedPlEditor txn={txn} />}
             {txn.statement && <div className="mt-4 rounded-lg border border-border-soft p-3 text-xs text-muted"><strong className="text-ink">Schwab PDF statement</strong><div className="mt-1">{txn.statement.fileName} · page {txn.statement.page}, row {txn.statement.row}</div><div className="mt-1">Settlement/process date: {txn.statement.date}</div></div>}
@@ -235,7 +235,7 @@ export function TransactionDrawer({
               <Tile icon={<BarChart3 size={13} />} label="GPV on Date" value={usd(detail.summary.gross, { cents: false })} />
               <Tile icon={<Wallet size={13} />} label="Net Equity" value={usd(detail.summary.net, { cents: false })} />
               <Tile icon={<DollarSign size={13} />} label="Cash Balance" value={usd(detail.account?.cash ?? 0)} />
-              {txn.symbol && <Tile icon={<BarChart3 size={13} />} label={`${txn.symbol} Qty`} value={num(detail.qty)} />}
+              {txn.symbol && <Tile icon={<BarChart3 size={13} />} label={`${txn.symbol} Qty`} value={qty(detail.qty)} />}
               {txn.symbol && (
                 <div className="col-span-2">
                   <Tile icon={<TrendingUp size={13} />} label={`${txn.symbol} Value`} value={usd(detail.value)} valueClass={posNeg(detail.value)} />

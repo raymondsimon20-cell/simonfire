@@ -1,16 +1,17 @@
 import { positionSources } from '../lib/position-sources'
 import { useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Download, Search, DollarSign, Layers, TrendingUp, Trophy, ArrowUpDown, AlertTriangle } from 'lucide-react'
+import { Download, Search, DollarSign, Layers, TrendingUp, Trophy, AlertTriangle } from 'lucide-react'
 import { useScoped, useStore } from '../lib/store'
-import { positionMetrics, investmentReturn } from '../lib/calc'
-import { usd, pct, num, intfmt, shortDate, posNeg, relTime, monthLabel } from '../lib/format'
-import { KpiCard, PageHeader, Button } from '../components/ui'
+import { holdingsWithMetrics, positionMetrics, investmentReturn } from '../lib/calc'
+import { usd, pct, qty, intfmt, shortDate, posNeg, relTime, monthLabel } from '../lib/format'
+import { KpiCard, PageHeader, Button, ChangeCell } from '../components/ui'
 import { PositionDrawer } from '../components/PositionDrawer'
 import { HoldingCell, displayPrice, displayShares } from '../components/HoldingCell'
 import { downloadCsv } from '../lib/csv'
 import type { Position } from '../lib/types'
 import { bucketOf, BUCKETS, type Bucket } from '../lib/buckets'
+import { useMediaQuery } from '../lib/use-media-query'
 import { useToast } from '../components/Toast'
 import clsx from 'clsx'
 import { SourceBadge } from '../components/SourceBadge'
@@ -29,6 +30,7 @@ type SortKey =
   | 'weight'
 
 export default function Positions() {
+  const isDesktop = useMediaQuery('(min-width:768px)')
   const { data } = useStore()
   const { positions, accounts, transactions } = useScoped()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -56,7 +58,7 @@ export default function Positions() {
   const accName = (id: string) => accounts.find((a) => a.id === id)?.name ?? ''
 
   const enriched = useMemo(() => {
-    const r = positions.map((p) => ({ p, m: positionMetrics(p, transactions) }))
+    const r = holdingsWithMetrics(positions, transactions)
     const total = r.reduce((s, x) => s + x.m.value, 0)
     return { withWeight: r.map((x) => ({ ...x, weight: total ? x.m.value / total : 0 })), total }
   }, [positions, transactions])
@@ -75,7 +77,7 @@ export default function Positions() {
         case 'shares':
           return x.p.shares
         case 'price':
-          return x.p.lastPrice
+          return displayPrice(x.p)
         case 'dayChange':
           return x.m.dayChange
         case 'dayChangePct':
@@ -211,7 +213,8 @@ export default function Positions() {
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search symbol…"
+            aria-label="Search holdings"
+            placeholder="Search symbol or name…"
             className="w-56 rounded-lg border border-border bg-surface-2 py-2 pl-9 pr-3 text-sm outline-none focus:border-brand"
           />
         </div>
@@ -225,49 +228,27 @@ export default function Positions() {
         <button onClick={() => setCompact((v) => !v)} className="ml-auto rounded-lg border border-border px-3 py-2 text-xs text-muted hover:text-ink">{compact ? 'Comfortable rows' : 'Compact rows'}</button>
       </div>
 
-      <div className="card mt-4 hidden overflow-x-auto p-0 md:block">
-        <table className="w-full min-w-[980px] text-sm">
+      {isDesktop ? <div className="card mt-4 overflow-x-auto p-0">
+        <table className="w-full min-w-[860px] text-sm">
           <thead>
             <tr className="border-b border-border-soft text-left text-xs text-muted">
-              <Th onClick={() => toggle('symbol')} active={sort === 'symbol'}>Holding</Th>
-              <th className="px-4 py-3 font-medium">Account</th>
-              <Th onClick={() => toggle('shares')} active={sort === 'shares'} right>Shares / Contracts</Th>
-              <Th onClick={() => toggle('price')} active={sort === 'price'} right>Price</Th>
-              <Th onClick={() => toggle('dayChange')} active={sort === 'dayChange'} right>Day Chg $</Th>
-              <Th onClick={() => toggle('dayChangePct')} active={sort === 'dayChangePct'} right>Day Chg %</Th>
-              <Th onClick={() => toggle('totalGain')} active={sort === 'totalGain'} right>Total Gain $</Th>
-              <Th onClick={() => toggle('totalGainPct')} active={sort === 'totalGainPct'} right>Total Gain %</Th>
-              <Th onClick={() => toggle('totalReturn')} active={sort === 'totalReturn'} right>Total Return $</Th>
-              <Th onClick={() => toggle('totalReturnPct')} active={sort === 'totalReturnPct'} right>Total Return %</Th>
-              <Th onClick={() => toggle('value')} active={sort === 'value'} right>Value</Th>
-              <Th onClick={() => toggle('weight')} active={sort === 'weight'} right>%</Th>
+              <Th sorts={[['symbol', 'Holding']]} sort={sort} dir={dir} onSort={toggle} />
+              <th className="px-2.5 py-3 min-[1400px]:px-4 font-medium">Account</th>
+              <Th sorts={[['shares', 'Shares']]} sort={sort} dir={dir} onSort={toggle} right />
+              <Th sorts={[['price', 'Price']]} sort={sort} dir={dir} onSort={toggle} right />
+              <Th sorts={[['value', 'Value'], ['weight', '%']]} sort={sort} dir={dir} onSort={toggle} right />
+              <Th sorts={[['dayChange', 'Today'], ['dayChangePct', '%']]} sort={sort} dir={dir} onSort={toggle} right />
+              <Th sorts={[['totalGain', 'Gain'], ['totalGainPct', '%']]} sort={sort} dir={dir} onSort={toggle} right />
+              <Th sorts={[['totalReturn', 'Return with dividends'], ['totalReturnPct', '%']]} sort={sort} dir={dir} onSort={toggle} right />
             </tr>
           </thead>
           <tbody>
             <tr className="border-b border-border-soft bg-surface-2/40 font-semibold">
-              <td className="px-4 py-3" colSpan={4}>
-                Portfolio Total
-              </td>
-              <td className={clsx('num px-4 py-3 text-right', posNeg(totals.dayChange))}>
-                {usd(totals.dayChange, { sign: true })}
-              </td>
-              <td className={clsx('num px-4 py-3 text-right', posNeg(totals.dayChange))}>
-                {pct((totals.dayChange / (totals.value - totals.dayChange)) * 100, { sign: true })}
-              </td>
-              <td className={clsx('num px-4 py-3 text-right', posNeg(totals.totalGain))}>
-                {usd(totals.totalGain, { sign: true })}
-              </td>
-              <td className={clsx('num px-4 py-3 text-right', posNeg(totals.totalGain))}>
-                {pct((totals.totalGain / totals.cost) * 100, { sign: true })}
-              </td>
-              <td className={clsx('num px-4 py-3 text-right', posNeg(totals.totalReturn))}>
-                {usd(totals.totalReturn, { sign: true })}
-              </td>
-              <td className={clsx('num px-4 py-3 text-right', posNeg(totals.totalReturn))}>
-                {pct((totals.totalReturn / totals.cost) * 100, { sign: true })}
-              </td>
-              <td className="num px-4 py-3 text-right">{usd(totals.value)}</td>
-              <td className="num px-4 py-3 text-right">100%</td>
+              <td className="px-2.5 py-3 min-[1400px]:px-4" colSpan={4}>Portfolio Total</td>
+              <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right leading-tight">{usd(totals.value)}<span className="block text-[11px] font-normal text-muted">100%</span></td>
+              <ChangeCell amount={totals.dayChange} pctValue={(totals.dayChange / (totals.value - totals.dayChange)) * 100} />
+              <ChangeCell amount={totals.totalGain} pctValue={(totals.totalGain / totals.cost) * 100} />
+              <ChangeCell amount={totals.totalReturn} pctValue={(totals.totalReturn / totals.cost) * 100} />
             </tr>
             {rows.filtered.map(({ p, m, weight }) => (
               <tr
@@ -275,24 +256,20 @@ export default function Positions() {
                 onClick={() => selectPosition(p)}
                 className={clsx('cursor-pointer border-b border-border-soft hover:bg-surface-2/40', compact && '[&>td]:py-1.5')}
               >
-                <td className="px-4 py-3"><HoldingCell p={p} /></td>
-                <td className="px-4 py-3 text-xs text-muted">{accName(p.accountId)}</td>
-                <td className="num px-4 py-3 text-right">{num(displayShares(p))}</td>
-                <td className="num px-4 py-3 text-right">{usd(displayPrice(p))}</td>
-                <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.dayChange))}>{p.isOption ? '—' : usd(m.dayChange, { sign: true })}</td>
-                <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.dayChange))}>{p.isOption ? '—' : pct(m.dayChangePct * 100, { sign: true })}</td>
-                <td className={clsx('num px-4 py-3 text-right', posNeg(m.totalGain))}>{usd(m.totalGain, { sign: true })}</td>
-                <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.totalGain))}>{p.isOption ? '—' : pct(m.totalGainPct * 100, { sign: true })}</td>
-                <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.totalReturn))}>{p.isOption ? '—' : usd(m.totalReturn, { sign: true })}</td>
-                <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.totalReturn))}>{p.isOption ? '—' : pct(m.totalReturnPct * 100, { sign: true })}</td>
-                <td className="num px-4 py-3 text-right font-semibold">{usd(m.value)}</td>
-                <td className="num px-4 py-3 text-right text-muted">{pct(weight * 100)}</td>
+                <td className="px-2.5 py-3 min-[1400px]:px-4"><HoldingCell p={p} /></td>
+                <td className="px-2.5 py-3 min-[1400px]:px-4 text-xs text-muted">{accName(p.accountId)}</td>
+                <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right">{qty(displayShares(p))}</td>
+                <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right">{usd(displayPrice(p))}</td>
+                <td className="num px-2.5 py-3 min-[1400px]:px-4 text-right font-semibold leading-tight">{usd(m.value)}<span className="block text-[11px] font-normal text-muted">{pct(weight * 100)}</span></td>
+                <ChangeCell amount={p.isOption ? null : m.dayChange} pctValue={p.isOption ? null : m.dayChangePct * 100} />
+                <ChangeCell amount={m.totalGain} pctValue={p.isOption ? null : m.totalGainPct * 100} />
+                <ChangeCell amount={p.isOption ? null : m.totalReturn} pctValue={p.isOption ? null : m.totalReturnPct * 100} />
               </tr>
             ))}
+            {!rows.filtered.length && <tr><td colSpan={8} className="px-4 py-10 text-center text-sm text-muted">No holdings match this search.</td></tr>}
           </tbody>
         </table>
-      </div>
-      <div className="mt-4 space-y-2 md:hidden">{rows.filtered.map(({ p, m, weight }) => <button key={p.id} onClick={() => selectPosition(p)} className="card w-full p-4 text-left"><div className="flex items-start justify-between gap-3"><div><HoldingCell p={p}/><div className="mt-1 text-xs text-faint">{accName(p.accountId)} · {num(displayShares(p))} shares</div></div><div className="text-right"><div className="num font-semibold">{usd(m.value)}</div><div className="text-xs text-faint">{pct(weight * 100)} of portfolio</div></div></div><div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-soft pt-3 text-xs"><div><span className="text-faint">Price </span><SourceBadge source="api"/><div className="num mt-1">{usd(displayPrice(p))}</div></div><div className="text-right"><span className="text-faint">Total gain </span><SourceBadge source={p.dataSource === 'csv' ? 'csv' : 'api'}/><div className={clsx('num mt-1', posNeg(m.totalGain))}>{usd(m.totalGain, { sign: true })}</div></div></div></button>)}</div>
+      </div> : <div className="mt-4 space-y-2">{rows.filtered.map(({ p, m, weight }) => <button key={p.id} onClick={() => selectPosition(p)} className="card w-full p-4 text-left"><div className="flex items-start justify-between gap-3"><div><HoldingCell p={p}/><div className="mt-1 text-xs text-faint">{accName(p.accountId)} · {qty(displayShares(p))} shares</div></div><div className="text-right"><div className="num font-semibold">{usd(m.value)}</div><div className="text-xs text-faint">{pct(weight * 100)} of portfolio</div></div></div><div className="mt-3 grid grid-cols-2 gap-2 border-t border-border-soft pt-3 text-xs"><div><span className="text-faint">Price </span><SourceBadge source="api"/><div className="num mt-1">{usd(displayPrice(p))}</div></div><div className="text-right"><span className="text-faint">Total gain </span><SourceBadge source={p.dataSource === 'csv' ? 'csv' : 'api'}/><div className={clsx('num mt-1', posNeg(m.totalGain))}>{usd(m.totalGain, { sign: true })}</div></div></div></button>)}</div>}
 
       {requestedHolding && !drawerPosition && <p role="status" className="mt-4 text-sm text-muted">This holding is unavailable in the current account scope. It may belong to another account or have been removed. Try choosing its account or All accounts.</p>}
       <PositionDrawer position={drawerPosition} onClose={() => selectPosition(null)} />
@@ -300,29 +277,24 @@ export default function Positions() {
   )
 }
 
-function Th({
-  children,
-  onClick,
-  active,
-  right,
-}: {
-  children: React.ReactNode
-  onClick: () => void
-  active: boolean
+// One column can hold a dollar figure and its percentage; each label sorts on
+// its own, so stacking them does not remove a way to sort.
+function Th({ sorts, sort, dir, onSort, right }: {
+  sorts: [SortKey, string][]
+  sort: SortKey
+  dir: 'asc' | 'desc'
+  onSort: (key: SortKey) => void
   right?: boolean
 }) {
+  const active = sorts.some(([key]) => key === sort)
   return (
-    <th
-      onClick={onClick}
-      className={clsx(
-        'cursor-pointer select-none px-4 py-3 font-medium hover:text-ink',
-        right && 'text-right',
-        active && 'text-ink',
-      )}
-    >
-      <span className={clsx('inline-flex items-center gap-1', right && 'flex-row-reverse')}>
-        {children}
-        <ArrowUpDown size={11} className={active ? 'text-brand' : 'text-faint'} />
+    <th aria-sort={active ? (dir === 'asc' ? 'ascending' : 'descending') : undefined} className={clsx('whitespace-nowrap px-2.5 py-3 min-[1400px]:px-4 font-medium', right && 'text-right')}>
+      <span className="inline-flex items-center gap-2">
+        {sorts.map(([key, label]) => (
+          <button key={key} type="button" onClick={() => onSort(key)} title={`Sort by ${label === '%' ? `${sorts[0][1]} %` : label}`} className={clsx('inline-flex items-center gap-1 hover:text-ink', sort === key && 'text-brand')}>
+            {label}{sort === key && <span aria-hidden="true">{dir === 'asc' ? '↑' : '↓'}</span>}
+          </button>
+        ))}
       </span>
     </th>
   )

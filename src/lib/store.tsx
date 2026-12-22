@@ -150,9 +150,14 @@ function load(): AppData {
   return seed
 }
 
+// State is replaced, never edited in place, so an object that was already
+// written does not need to be serialized again.
+let lastSaved: AppData | null = null
 function save(data: AppData) {
+  if (data === lastSaved) return
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
+    lastSaved = data
   } catch {
     /* ignore */
   }
@@ -294,7 +299,14 @@ const Ctx = createContext<StoreCtx | null>(null)
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<AppData>(() => load())
-  const [scope, setScope] = useState<string>('all')
+  const [savedScope, setSavedScope] = useState<string>(() => localStorage.getItem('simonfire.scope') || 'all')
+  // The chosen account survives reloads and syncs; one that no longer exists
+  // falls back to every account.
+  const scope = savedScope === 'all' || data.accounts.some((account) => account.id === savedScope) ? savedScope : 'all'
+  const setScope = useCallback((id: string) => {
+    setSavedScope(id)
+    localStorage.setItem('simonfire.scope', id)
+  }, [])
   const [dateRange, setDateRangeState] = useState<GlobalDateRange>(() => (localStorage.getItem('simonfire.date-range') as GlobalDateRange) || '365')
   const [sharedReady, setSharedReady] = useState(false)
   const undoRef = useRef<AppData | null>(null)
@@ -360,9 +372,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const mutate = useCallback((fn: (d: AppData) => AppData, label?: string) => {
     setData((prev) => {
-      if (label) { undoRef.current = structuredClone(prev); setUndoLabel(label) }
+      if (label) { undoRef.current = prev; setUndoLabel(label) }
       const next = fn(structuredClone(prev))
       // Persist in the edit path so a quick reload cannot beat a later effect.
+      save(next)
+      return next
+    })
+  }, [])
+  // For changes that only replace top-level fields. Everything else keeps its
+  // identity, so pages do not recalculate thousands of unchanged records.
+  // fn must not edit nested objects in place.
+  const patch = useCallback((fn: (d: AppData) => AppData, label?: string) => {
+    setData((prev) => {
+      if (label) { undoRef.current = prev; setUndoLabel(label) }
+      const next = fn({ ...prev })
       save(next)
       return next
     })
@@ -426,23 +449,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [mutate],
   )
 
-  const setTransactionsReviewed: StoreCtx['setTransactionsReviewed'] = useCallback((ids, reviewed) => mutate((d) => {
+  const setTransactionsReviewed: StoreCtx['setTransactionsReviewed'] = useCallback((ids, reviewed) => patch((d) => {
     const selected = new Set(ids)
     const reviewedAt = new Date().toISOString()
     const keys = transactionOverrideKeys(d.transactions, d.accounts)
-    d.transactionOverrides = d.transactionOverrides ?? {}
-    for (const [index, row] of d.transactions.entries()) {
-      if (!selected.has(row.id)) continue
-      row.review = reviewed ? { reviewedAt, fingerprint: transactionReviewFingerprint(row) } : null
+    const overrides = { ...d.transactionOverrides }
+    d.transactions = d.transactions.map((row, index) => {
+      if (!selected.has(row.id)) return row
+      const review = reviewed ? { reviewedAt, fingerprint: transactionReviewFingerprint(row) } : null
       const { primary, statement, legacy } = keys[index]
-      const previous = [d.transactionOverrides[primary], d.transactionOverrides[statement], d.transactionOverrides[legacy]]
+      const previous = [overrides[primary], overrides[statement], overrides[legacy]]
         .filter((value) => !!value).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
-      const edit = { ...previous, review: row.review, updatedAt: reviewedAt }
-      d.transactionOverrides[primary] = edit
-      if (statement) d.transactionOverrides[statement] = edit
-    }
+      const edit = { ...previous, review, updatedAt: reviewedAt }
+      overrides[primary] = edit
+      if (statement) overrides[statement] = edit
+      return { ...row, review }
+    })
+    d.transactionOverrides = overrides
     return d
-  }, reviewed ? 'Mark transactions reviewed' : 'Undo transaction review'), [mutate])
+  }, reviewed ? 'Mark transactions reviewed' : 'Undo transaction review'), [patch])
 
   const reviewFunding: StoreCtx['reviewFunding'] = useCallback((id, kind, partnerId) => mutate((d) => {
     if (saveFundingReview(d, id, kind, partnerId)) {
@@ -745,9 +770,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         d.lastSyncChanges = syncChanges
         return d
       })
-      setScope('all')
+      if (source !== 'live') setScope('all')
     },
-    [mutate],
+    [mutate, setScope],
   )
 
   const applyHistoricalBalances: StoreCtx['applyHistoricalBalances'] = useCallback((balances, statements = []) => {
@@ -774,7 +799,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     applyRulesTo(seed)
     setData(seed)
     setScope('all')
-  }, [])
+  }, [setScope])
 
   const rollbackImport: StoreCtx['rollbackImport'] = useCallback((id) => mutate((d) => {
     const entry = (d.importHistory ?? []).find((row) => row.id === id)
@@ -796,47 +821,47 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return d
   }, `Clear ${kind} CSV authority`), [mutate])
 
-  const setFreshnessThresholds: StoreCtx['setFreshnessThresholds'] = useCallback((value) => mutate((d) => {
+  const setFreshnessThresholds: StoreCtx['setFreshnessThresholds'] = useCallback((value) => patch((d) => {
     d.freshnessThresholds = { ...DEFAULT_FRESHNESS, ...(value ?? {}) }
     return d
-  }), [mutate])
-  const setAccountOpenMonth: StoreCtx['setAccountOpenMonth'] = useCallback((mask, month) => mutate((d) => {
+  }), [patch])
+  const setAccountOpenMonth: StoreCtx['setAccountOpenMonth'] = useCallback((mask, month) => patch((d) => {
     const next = { ...(d.accountOpenMonths ?? {}) }
     if (month && /^20\d{2}-(0[1-9]|1[0-2])$/.test(month)) next[mask] = month
     else delete next[mask]
     d.accountOpenMonths = next
     return d
-  }), [mutate])
-  const setSavedTransactionViews: StoreCtx['setSavedTransactionViews'] = useCallback((value) => mutate((d) => { d.savedTransactionViews = value; return d }), [mutate])
+  }), [patch])
+  const setSavedTransactionViews: StoreCtx['setSavedTransactionViews'] = useCallback((value) => patch((d) => { d.savedTransactionViews = value; return d }), [patch])
 
   const restoreBackup: StoreCtx['restoreBackup'] = useCallback((backup) => {
     if (!backup || backup.version !== 1 || !Array.isArray(backup.accounts) || !Array.isArray(backup.positions) || !Array.isArray(backup.transactions)) throw new Error('Invalid SimonFIRE backup')
     setData(structuredClone(backup))
     setScope('all')
-  }, [])
+  }, [setScope])
 
   const setKeepList: StoreCtx['setKeepList'] = useCallback(
-    (list) => mutate((d) => {
+    (list) => patch((d) => {
       d.keepList = list
       return d
     }),
-    [mutate],
+    [patch],
   )
 
   const setIncomePlan: StoreCtx['setIncomePlan'] = useCallback(
-    (plan) => mutate((d) => { d.incomePlan = plan; return d }),
-    [mutate],
+    (plan) => patch((d) => { d.incomePlan = plan; return d }),
+    [patch],
   )
 
   const toggleSpendingExclusion: StoreCtx['toggleSpendingExclusion'] = useCallback(
-    (key) => mutate((d) => {
+    (key) => patch((d) => {
       const excluded = new Set(d.spendingExclusions ?? [])
       if (excluded.has(key)) excluded.delete(key)
       else excluded.add(key)
       d.spendingExclusions = [...excluded]
       return d
     }, 'Spending exclusion'),
-    [mutate],
+    [patch],
   )
 
   // Mark a holding sold: log the realized sale and drop it from the tracker.
@@ -896,11 +921,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   )
 
   const setTargetAlloc: StoreCtx['setTargetAlloc'] = useCallback(
-    (alloc) => mutate((d) => {
+    (alloc) => patch((d) => {
       d.targetAlloc = alloc
       return d
     }),
-    [mutate],
+    [patch],
   )
 
   const setPositionBucket: StoreCtx['setPositionBucket'] = useCallback(
@@ -941,16 +966,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   )
 
   const addHedgeRoll: StoreCtx['addHedgeRoll'] = useCallback(
-    (roll) => mutate((d) => { d.hedgeRolls = [...(d.hedgeRolls ?? []), { ...roll, id: uid(), createdAt: new Date().toISOString() }]; return d }),
-    [mutate],
+    (roll) => patch((d) => { d.hedgeRolls = [...(d.hedgeRolls ?? []), { ...roll, id: uid(), createdAt: new Date().toISOString() }]; return d }),
+    [patch],
   )
   const updateHedgeRoll: StoreCtx['updateHedgeRoll'] = useCallback(
-    (id, patch) => mutate((d) => { d.hedgeRolls = (d.hedgeRolls ?? []).map((r) => r.id === id ? { ...r, ...patch } : r); return d }),
-    [mutate],
+    (id, changes) => patch((d) => { d.hedgeRolls = (d.hedgeRolls ?? []).map((r) => r.id === id ? { ...r, ...changes } : r); return d }),
+    [patch],
   )
   const removeHedgeRoll: StoreCtx['removeHedgeRoll'] = useCallback(
-    (id) => mutate((d) => { d.hedgeRolls = (d.hedgeRolls ?? []).filter((r) => r.id !== id); return d }),
-    [mutate],
+    (id) => patch((d) => { d.hedgeRolls = (d.hedgeRolls ?? []).filter((r) => r.id !== id); return d }),
+    [patch],
   )
 
   const value = useMemo<StoreCtx>(
@@ -1008,6 +1033,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [
       data,
       scope,
+      setScope,
       dateRange,
       setDateRange,
       addTransaction,

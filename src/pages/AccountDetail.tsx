@@ -22,12 +22,12 @@ import {
   Calendar,
 } from 'lucide-react'
 import { useStore } from '../lib/store'
-import { portfolioSummary, positionMetrics, investmentReturn, monthClose, availableMonths } from '../lib/calc'
+import { portfolioSummary, holdingsWithMetrics, positionMetrics, investmentReturn, monthClose, availableMonths } from '../lib/calc'
 import { twrForScope } from '../lib/twr'
 import { statementHistory, statementTwr, flowContext } from '../lib/statement-history'
 import { schwabStatus, schwabSync } from '../lib/api'
-import { usd, pct, num, relTime, monthLabel, posNeg } from '../lib/format'
-import { Badge } from '../components/ui'
+import { usd, pct, qty, shortDate, relTime, monthLabel, posNeg } from '../lib/format'
+import { Badge, ChangeCell } from '../components/ui'
 import { PositionDrawer } from '../components/PositionDrawer'
 import { TransactionDrawer } from '../components/TransactionDrawer'
 import { HoldingCell, displayPrice, displayShares } from '../components/HoldingCell'
@@ -276,7 +276,7 @@ function PositionsTab({
   onSelect: (p: Position) => void
 }) {
   const rows = useMemo(() => {
-    const r = positions.map((p) => ({ p, m: positionMetrics(p, transactions) }))
+    const r = holdingsWithMetrics(positions, transactions)
     const total = r.reduce((s, x) => s + x.m.value, 0)
     return r
       .map((x) => ({ ...x, weight: total ? x.m.value / total : 0 }))
@@ -296,33 +296,25 @@ function PositionsTab({
 
   return (
     <div className="card mt-4 overflow-x-auto p-0">
-      <table className="w-full min-w-[980px] text-sm">
+      <table className="w-full min-w-[760px] text-sm">
         <thead>
           <tr className="border-b border-border-soft text-left text-xs text-muted">
             <th className="px-4 py-3 font-medium">Holding</th>
-            <th className="px-4 py-3 text-right font-medium">Shares / Contracts</th>
+            <th className="px-4 py-3 text-right font-medium">Shares</th>
             <th className="px-4 py-3 text-right font-medium">Price</th>
-            <th className="px-4 py-3 text-right font-medium">Day Chg $</th>
-            <th className="px-4 py-3 text-right font-medium">Day Chg %</th>
-            <th className="px-4 py-3 text-right font-medium">Total Gain $</th>
-            <th className="px-4 py-3 text-right font-medium">Total Gain %</th>
-            <th className="px-4 py-3 text-right font-medium">Total Return $</th>
-            <th className="px-4 py-3 text-right font-medium">Total Return %</th>
             <th className="px-4 py-3 text-right font-medium">Value</th>
-            <th className="px-4 py-3 text-right font-medium">% Portfolio</th>
+            <th className="px-4 py-3 text-right font-medium">Today</th>
+            <th className="px-4 py-3 text-right font-medium">Gain</th>
+            <th className="px-4 py-3 text-right font-medium">Return with dividends</th>
           </tr>
         </thead>
         <tbody>
           <tr className="border-b border-border-soft bg-surface-2/40 font-semibold">
             <td className="px-4 py-3" colSpan={3}>Portfolio Total</td>
-            <td className={clsx('num px-4 py-3 text-right', posNeg(totals.dayChange))}>{usd(totals.dayChange, { sign: true })}</td>
-            <td className={clsx('num px-4 py-3 text-right', posNeg(totals.dayChange))}>{pct((totals.dayChange / (totals.value - totals.dayChange)) * 100, { sign: true })}</td>
-            <td className={clsx('num px-4 py-3 text-right', posNeg(totals.totalGain))}>{usd(totals.totalGain, { sign: true })}</td>
-            <td className={clsx('num px-4 py-3 text-right', posNeg(totals.totalGain))}>{pct((totals.totalGain / totals.cost) * 100, { sign: true })}</td>
-            <td className={clsx('num px-4 py-3 text-right', posNeg(totals.totalReturn))}>{usd(totals.totalReturn, { sign: true })}</td>
-            <td className={clsx('num px-4 py-3 text-right', posNeg(totals.totalReturn))}>{pct((totals.totalReturn / totals.cost) * 100, { sign: true })}</td>
-            <td className="num px-4 py-3 text-right">{usd(totals.value)}</td>
-            <td className="num px-4 py-3 text-right">100%</td>
+            <td className="num px-4 py-3 text-right leading-tight">{usd(totals.value)}<span className="block text-[11px] font-normal text-muted">100%</span></td>
+            <ChangeCell amount={totals.dayChange} pctValue={(totals.dayChange / (totals.value - totals.dayChange)) * 100} />
+            <ChangeCell amount={totals.totalGain} pctValue={(totals.totalGain / totals.cost) * 100} />
+            <ChangeCell amount={totals.totalReturn} pctValue={(totals.totalReturn / totals.cost) * 100} />
           </tr>
           {rows.map(({ p, m, weight }) => (
             <tr
@@ -331,16 +323,12 @@ function PositionsTab({
               className="cursor-pointer border-b border-border-soft last:border-0 hover:bg-surface-2/40"
             >
               <td className="px-4 py-3"><HoldingCell p={p} /></td>
-              <td className="num px-4 py-3 text-right">{num(displayShares(p))}</td>
+              <td className="num px-4 py-3 text-right">{qty(displayShares(p))}</td>
               <td className="num px-4 py-3 text-right">{usd(displayPrice(p))}</td>
-              <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.dayChange))}>{p.isOption ? '—' : usd(m.dayChange, { sign: true })}</td>
-              <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.dayChange))}>{p.isOption ? '—' : pct(m.dayChangePct * 100, { sign: true })}</td>
-              <td className={clsx('num px-4 py-3 text-right', posNeg(m.totalGain))}>{usd(m.totalGain, { sign: true })}</td>
-              <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.totalGain))}>{p.isOption ? '—' : pct(m.totalGainPct * 100, { sign: true })}</td>
-              <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.totalReturn))}>{p.isOption ? '—' : usd(m.totalReturn, { sign: true })}</td>
-              <td className={clsx('num px-4 py-3 text-right', p.isOption ? 'text-faint' : posNeg(m.totalReturn))}>{p.isOption ? '—' : pct(m.totalReturnPct * 100, { sign: true })}</td>
-              <td className="num px-4 py-3 text-right font-semibold">{usd(m.value)}</td>
-              <td className="num px-4 py-3 text-right text-muted">{pct(weight * 100)}</td>
+              <td className="num px-4 py-3 text-right font-semibold leading-tight">{usd(m.value)}<span className="block text-[11px] font-normal text-muted">{pct(weight * 100)}</span></td>
+              <ChangeCell amount={p.isOption ? null : m.dayChange} pctValue={p.isOption ? null : m.dayChangePct * 100} />
+              <ChangeCell amount={m.totalGain} pctValue={p.isOption ? null : m.totalGainPct * 100} />
+              <ChangeCell amount={p.isOption ? null : m.totalReturn} pctValue={p.isOption ? null : m.totalReturnPct * 100} />
             </tr>
           ))}
           {rows.length === 0 && (
@@ -383,14 +371,14 @@ function TransactionsTab({
               onClick={() => onSelect(t)}
               className="cursor-pointer border-b border-border-soft last:border-0 hover:bg-surface-2/40"
             >
-              <td className="px-4 py-3 text-xs text-muted">{new Date(t.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</td>
+              <td className="px-4 py-3 text-xs text-muted">{shortDate(t.date)}</td>
               <td className="px-4 py-3"><Badge>{t.type}</Badge></td>
               <td className="px-4 py-3 font-semibold">{t.symbol ?? '—'}</td>
               <td className="max-w-[320px] truncate px-4 py-3 text-xs text-muted">{t.description}</td>
               <td className={clsx('num px-4 py-3 text-right', t.amount === 0 ? 'text-muted' : posNeg(t.amount))}>
                 {t.amount === 0 ? usd(0) : usd(t.amount, { sign: true })}
               </td>
-              <td className="num px-4 py-3 text-right text-muted">{t.units ? num(t.units) : '—'}</td>
+              <td className="num px-4 py-3 text-right text-muted">{t.units ? qty(t.units) : '—'}</td>
             </tr>
           ))}
           {transactions.length === 0 && (

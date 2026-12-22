@@ -56,13 +56,28 @@ export function transactionReviewFingerprint(t: Transaction) {
 
 const reviewDateFormatter = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' })
 
+// The review date is asked for once per transaction, so format it at most once a
+// minute (the local date only changes on a minute boundary).
+let reviewDay = { minute: -1, date: '' }
 function reviewToday() {
+  const minute = Math.floor(Date.now() / 60_000)
+  if (reviewDay.minute !== minute) reviewDay = { minute, date: formatReviewToday() }
+  return reviewDay.date
+}
+
+function formatReviewToday() {
   const parts = reviewDateFormatter.formatToParts(new Date())
   const part = (type: string) => parts.find((p) => p.type === type)!.value
   return `${part('year')}-${part('month')}-${part('day')}`
 }
 
+let lastCutoff = { asOf: '', cutoff: '' }
 export function automaticReviewCutoff(asOf = reviewToday()) {
+  if (lastCutoff.asOf !== asOf) lastCutoff = { asOf, cutoff: reviewCutoff(asOf) }
+  return lastCutoff.cutoff
+}
+
+function reviewCutoff(asOf: string) {
   const date = new Date(`${asOf}T12:00:00Z`)
   const day = date.getUTCDate()
   date.setUTCDate(1)

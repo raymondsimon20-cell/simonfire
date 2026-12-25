@@ -1,7 +1,7 @@
 import { type ProtectionAiEvidence } from '../lib/portfolio-protection'
 import { useReviewCache } from '../lib/use-review-cache'
 import { AiAllocationReview } from '../components/AiAllocationReview'
-import { allocationShortlistIsCurrent, buildAllocationEvidence, filterAllocationShortlist, type AiHedgeContext } from '../lib/ai-allocation'
+import { allocationShortlistIsCurrent, buildAllocationEvidence, type AiHedgeContext } from '../lib/ai-allocation'
 import { SummaryMetric } from '../components/SummaryMetric'
 import { protectionContextKey } from '../lib/protection-context'
 import { useEffect, useMemo, useState } from 'react'
@@ -19,7 +19,7 @@ import clsx from 'clsx'
 import type { Account, Position } from '../lib/types'
 import { dividendStats, portfolioSummary } from '../lib/calc'
 import { brokerageDate } from '../lib/balance-snapshots'
-import { allocationOrders, allocationProjection, allocationPriorityReason, compareAllocationPriority, type AllocationHolding, type AllocationSizing } from '../lib/allocation-engine'
+import { allocationOrders, allocationProjection, allocationPriorityReason, allocationDestinationEligible, compareAllocationPriority, type AllocationHolding, type AllocationSizing } from '../lib/allocation-engine'
 import { contributionBudget } from '../lib/contribution-budget'
 
 const roundWeights = (buckets: Record<Bucket, { weight: number }>): Record<string, number> => {
@@ -51,8 +51,8 @@ export default function Allocation() {
   const [showAllHoldings, setShowAllHoldings] = useState(false)
 
   const insights = useMemo(
-    () => buildInsights(positions, data.insights?.bySymbol),
-    [positions, data.insights],
+    () => buildInsights(positions, data.insights?.bySymbol,{generatedAt:data.insights?.generatedAt,now:evidenceClock}),
+    [positions, data.insights,evidenceClock],
   )
 
   // Unique tickers per bucket (dedupe symbols across accounts).
@@ -61,8 +61,7 @@ export default function Allocation() {
       Growth: [], CEFs: [], 'High Yield': [], Leveraged: [],
     }
     const income = new Map(dividendStats(allocationPositions, transactions, brokerageDate()).bySymbol.map((row) => [row.symbol, row.projAnnual]))
-    const insightAge = Date.parse(brokerageDate()) - Date.parse(data.insights?.generatedAt ?? '')
-    const trendScores = new Map(insights.filter((row) => row.available === 3 && insightAge >= -86_400_000 && insightAge <= 7 * 86_400_000).map((row) => [normTicker(row.symbol), { score: row.score, signal: row.signal }]))
+    const trendScores = new Map(insights.filter((row) => row.available === 3 && row.fresh).map((row) => [normTicker(row.symbol), { score: row.score, signal: row.signal,eligible:row.buyEligible,confidence:row.confidence,riskFlags:row.riskFlags }]))
     const symbolValues = new Map<string, number>()
     for (const p of allocationPositions) symbolValues.set(normTicker(p.symbol), (symbolValues.get(normTicker(p.symbol)) ?? 0) + p.shares * p.lastPrice)
     for (const p of allocationPositions) {
@@ -71,11 +70,11 @@ export default function Allocation() {
       const annualIncome = (symbolValues.get(key) ?? 0) > 0 ? (income.get(key) ?? 0) * value / symbolValues.get(key)! : 0
       const existing = m[bucketOf(p)].find((row) => normTicker(row.symbol) === key)
       if (existing) { existing.value += value; existing.annualIncome += annualIncome }
-      else m[bucketOf(p)].push({ symbol: p.symbol, name: p.name, price: p.lastPrice, value, annualIncome, trendScore: trendScores.get(key)?.score, trendSignal: trendScores.get(key)?.signal })
+      else m[bucketOf(p)].push({ symbol: p.symbol, name: p.name, price: p.lastPrice, value, annualIncome, trendScore: trendScores.get(key)?.score, trendSignal: trendScores.get(key)?.signal,trendEligible:trendScores.get(key)?.eligible,trendConfidence:trendScores.get(key)?.confidence,classificationConfidence:bucketClassification(p).confidence,riskFlags:trendScores.get(key)?.riskFlags })
     }
     for (const b of BUCKETS) m[b].sort((a, z) => a.symbol.localeCompare(z.symbol))
     return m
-  }, [allocationPositions, transactions, insights, data.insights?.generatedAt])
+  }, [allocationPositions, transactions, insights])
 
   // Target weights (persisted). Default to current allocation on first visit.
   const target = data.targetAlloc ?? roundWeights(buckets)
@@ -107,8 +106,10 @@ export default function Allocation() {
   const targetBlended = BUCKETS.reduce((s, b) => s + ((target[b] ?? 0) / 100) * buckets[b].yield, 0)
 
   // ---- Rebalance calculator ----
-  const [savedInputs, setSavedInputs, inputSaveError] = useReviewCache<Record<string, { contribution: number; mode: 'contribution' | 'rebalance'; wholeShares: boolean; account: string }>>('simonfire.allocation.inputs.v1', {})
+  const [savedInputs, setSavedInputs, inputSaveError] = useReviewCache<Record<string, { contribution: number; mode: 'contribution' | 'rebalance'; wholeShares: boolean; account: string; maxPositionPct?:number }>>('simonfire.allocation.inputs.v1', {})
   const savedInput = savedInputs[cacheScope]
+  const maxPositionPct=savedInput?.maxPositionPct??20
+  const setMaxPositionPct=(maxPositionPct:number)=>patchInput({maxPositionPct})
   const requestedContribution = savedInput?.contribution ?? 2000
   const planMode = savedInput?.mode ?? 'contribution'
   const wholeShares = savedInput?.wholeShares ?? true
@@ -168,10 +169,10 @@ export default function Allocation() {
   const savedProtectionReview = savedProtectionReviews[cacheScope]
   const protectionReview = savedProtectionReview?.context === protectionContextKey(scope, positions, data.accounts) ? savedProtectionReview.value : null
   const aiEvidence = useMemo(() => ({...buildAllocationEvidence(positions, data.insights, target, contribution, brokerageDate(), data.source ?? 'sample', aiHedge, { marginDebt: data.accounts.filter((a) => scope === 'all' || a.id === scope).reduce((sum, a) => sum + a.marginBalance, 0), netEquity: portfolioSummary(positions, data.accounts, scope, transactions).net }, evidenceClock), ...(protectionReview ? {protectionReview} : {})}), [protectionReview, positions, data.insights, target, contribution, data.source, aiHedge, scope, data.accounts, transactions, evidenceClock])
-  const aiPlanKey = JSON.stringify({ scope, positions, insightDate: data.insights?.generatedAt, target, contribution, sizing, planMode, wholeShares, orderAccount, expenseReserveEnabled, evidence: aiEvidence })
+  const aiPlanKey = JSON.stringify({ scope, positions, insightDate: data.insights?.generatedAt, target, contribution, sizing, maxPositionPct, planMode, wholeShares, orderAccount, expenseReserveEnabled, evidence: aiEvidence })
   const shortlistCurrent = allocationShortlistIsCurrent(aiShortlist, aiPlanKey, evidenceClock)
-  const baseOrderQueue = useMemo(() => allocationOrders(plan, tickersByBucket, wholeShares, sizing), [plan, tickersByBucket, wholeShares, sizing])
-  const orderQueue = filterAllocationShortlist(baseOrderQueue, shortlistCurrent ? aiShortlist!.symbols : null)
+  const orderTickersByBucket=useMemo(()=>Object.fromEntries(BUCKETS.map(bucket=>[bucket,tickersByBucket[bucket].map(row=>{const source=positions.find(p=>normTicker(p.symbol)===normTicker(row.symbol));return {...row,allocationAllowed:!!source&&allocationDestinationEligible(source,bucket,orderAccount,positions,data.bucketOverrides)}})])) as Record<Bucket,AllocationHolding[]>,[tickersByBucket,positions,orderAccount,data.bucketOverrides])
+  const orderQueue=useMemo(()=>allocationOrders(plan,orderTickersByBucket,wholeShares,sizing,{maxHoldingWeightPct:maxPositionPct,allowedSymbols:shortlistCurrent?aiShortlist!.symbols:undefined}),[plan,orderTickersByBucket,wholeShares,sizing,maxPositionPct,shortlistCurrent,aiShortlist])
   const projection = useMemo(() => allocationProjection(tickersByBucket, orderQueue), [tickersByBucket, orderQueue])
   const sellPlan = useMemo(() => {
     if (planMode !== 'rebalance' || !balanced) return []
@@ -267,7 +268,7 @@ export default function Allocation() {
       <details className="card mt-4 p-0">
         <summary className="flex cursor-pointer list-none items-center gap-2 p-5 text-sm font-semibold"><ListChecks size={16} className="text-brand" />Holding details · bucket assignments and trend signals<ChevronRight size={16} className="ml-auto text-faint" /></summary>
         <div className="space-y-4 border-t border-border-soft p-4">
-          <ClassificationReview rows={classificationRows} fallbackCount={fallbackCount} accounts={data.accounts} />
+          <ClassificationReview rows={classificationRows} fallbackCount={fallbackCount} onSetBucket={setPositionBucket} accounts={data.accounts} />
           <RebalanceInsights insights={insights} accName={(id) => data.accounts.find((a) => a.id === id)?.name ?? id} hasData={!!data.insights} />
         </div>
       </details>
@@ -402,6 +403,7 @@ export default function Allocation() {
         </details>
       </div>
 
+        <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">Maximum value per ticker after buys<input aria-label="Maximum position weight percent" type="number" min={1} max={100} value={maxPositionPct} onChange={e=>{const value=Number(e.target.value);if(Number.isFinite(value))setMaxPositionPct(Math.min(100,Math.max(1,value)))}} className="w-20 rounded-lg border border-border bg-surface-2 p-2 text-ink"/>% · Existing positions above this limit receive no added dollars.</label>
       <AiAllocationReview cacheScope={cacheScope} evidence={aiEvidence} planKey={aiPlanKey} shortlistActive={shortlistCurrent} onClearShortlist={() => setAiShortlist(null)} onUseShortlist={(symbols, expectedKey, expiresAt) => { if (expectedKey !== aiPlanKey || expiresAt <= Date.now()) return; setAiShortlist({ symbols, key: aiPlanKey, expiresAt }) }}/>
       {aiShortlist && !shortlistCurrent && <p className="mb-4 text-xs text-muted">The earlier AI shortlist was cleared because the plan changed.</p>}
 
@@ -409,8 +411,8 @@ export default function Allocation() {
           {planMode === 'rebalance' && sellPlan.length > 0 && <div className="rounded-xl border border-[#5a2631]/60 bg-[#33161d]/35 p-4"><div className="flex items-center gap-2"><TrendingDown size={15} className="text-neg"/><span className="font-semibold">Allocation-funded trims</span><span className="ml-auto text-xs text-faint">Review-only</span></div><div className="mt-3 grid gap-2 sm:grid-cols-2">{sellPlan.map((row) => <div key={row.bucket} className="flex items-center justify-between rounded-lg bg-black/15 px-3 py-2 text-sm"><span>{row.bucket}</span><span className="num text-neg">−{usd(row.amount)}</span></div>)}</div><p className="mt-3 text-xs text-faint">These are bucket-level sale amounts required for an immediate rebalance. Choose tax lots and confirm tax consequences at Schwab; the app does not generate or submit these sells.</p></div>}
           {BUCKETS.map((b) => {
             const add = plan[b]
-            const holdings = tickersByBucket[b]
-            const holdingTarget = holdings.length ? (buckets[b].value + add) / holdings.length : 0
+            const holdings = orderTickersByBucket[b]
+            const holdingTarget = holdings.length ? Math.min((buckets[b].value + add) / holdings.length,(total+contribution)*maxPositionPct/100) : 0
             const tickers = sizing === 'priority' ? [...holdings].sort((a, z) => Number(a.value >= holdingTarget) - Number(z.value >= holdingTarget) || compareAllocationPriority(a, z)) : holdings
             const nowW = buckets[b].weight * 100
             const tgtW = target[b] ?? 0
@@ -459,7 +461,7 @@ export default function Allocation() {
                               <td className="num px-4 py-2 text-right">{usd(t.price)}</td>
                               <td className="num px-4 py-2 text-right text-muted">{pct(((t.value + spend) / Math.max(projection.valueAfter, 1)) * 100)}</td>
                               {sizing === 'priority' && <td className="num px-4 py-2 text-right text-muted">{usd(Math.max(0, holdingTarget - t.value))}</td>}
-                              <td className="px-4 py-2 text-xs text-faint">{order?.reason ?? (sizing === 'priority' ? `${allocationPriorityReason(t, holdingTarget - t.value)}${holdingTarget > t.value && (t.trendSignal === 'strong' || t.trendSignal === 'healthy') ? '; no buy fits remaining budget' : ''}` : 'No buy within this budget and sizing rule')}</td>
+                              <td className="px-4 py-2 text-xs text-faint">{order?.reason ?? (sizing === 'priority' ? `${allocationPriorityReason(t, holdingTarget - t.value)}${holdingTarget > t.value && (t.trendSignal === 'strong' || t.trendSignal === 'healthy') ? '; no buy fits the final concentration limit, rounding or remaining budget' : ''}` : 'No buy within this budget and sizing rule')}</td>
                             </tr>
                           )
                         })}
@@ -476,7 +478,8 @@ export default function Allocation() {
 
       <details className="mt-4 rounded-xl border border-border-soft p-4 text-xs text-faint">
         <summary className="cursor-pointer font-semibold text-muted">How this plan works</summary>
-        <div className="mt-3 space-y-2 leading-5"><p>Your bucket targets allocate the budget first. {sizing === 'priority' ? 'Fresh strong or healthy trends receive money in score order, capped at each holding’s target gap.' : sizing === 'gaps' ? 'Money fills gaps toward an equal share within each bucket.' : sizing === 'trend' ? 'Money fills holding gaps with a modest trend tilt, without exceeding those gaps.' : 'Each holding in a bucket receives an equal dollar budget.'}</p><p>{usd(plannedSpend)} assigned across {orderQueue.length} buys. {usd(cashRemaining)} remains unassigned because of prices, rounding, eligibility, or target limits.</p><p>Signals require all three moving averages and a snapshot no more than seven days old. They measure price trends and exclude distributions. Broker preview validates the actual order.</p></div>
+
+        <div className="mt-3 space-y-2 leading-5"><p>Your bucket targets allocate the budget first. {sizing === 'priority' ? 'Eligible strong or healthy trends receive money in score order, capped at both their holding gap and your position-size limit.' : sizing === 'gaps' ? 'Money fills gaps toward an equal share within each bucket.' : sizing === 'trend' ? 'Money fills holding gaps with a modest trend tilt, without exceeding those gaps.' : 'Each holding in a bucket receives an equal dollar budget.'}</p><p>{usd(plannedSpend)} assigned across {orderQueue.length} buys. {usd(cashRemaining)} remains unassigned because of prices, rounding, eligibility, or target limits.</p><p>Signals combine all three moving averages with momentum, slope and available risk data. History must be no more than seven days old; incomplete or extended signals and unreviewed bucket fallbacks pause priority buys. They measure price trends and exclude distributions. Broker preview validates the actual order.</p></div>
         <p className="mt-2">
           {sizing !== 'equal' ? 'Buy budgets fill gaps toward an equal-weight mix within each bucket; larger holdings can receive no new dollars.' : 'Buy budgets are split evenly across each bucket’s holdings.'} Share quantities round down to stay within each budget. Projections include these buys only, before any proposed sales.
         </p>
@@ -507,7 +510,7 @@ export default function Allocation() {
 function PlanReview({ contribution, account, orderCount, plannedSpend, cashRemaining, yieldBefore, yieldAfter, capacity, overCapacity, balanced, onContinue }: { contribution: number; account: string; orderCount: number; plannedSpend: number; cashRemaining: number; yieldBefore: number; yieldAfter: number; capacity: MarginCapacity | null; overCapacity: boolean; balanced: boolean; onContinue?: () => void }) {
   const projectedEquity = capacity ? (1 - capacity.projectedUsage(plannedSpend)) * 100 : null
   const fundingGap = Math.max(0, plannedSpend - contribution)
-  const warnings = [!balanced && 'Targets do not total 100%.', !capacity && 'Select a synced order account.', overCapacity && 'Proposed buys exceed the account planning limit.', orderCount === 0 && 'No orders fit the current budget and sizing rules.'].filter(Boolean)
+  const warnings = [!balanced && 'Targets do not total 100%.', !capacity && 'Select a synced order account.', overCapacity && 'Proposed buys exceed the account planning limit.', orderCount === 0 && 'No orders fit. Review the position-size limit and paused holding reasons.'].filter(Boolean)
   return <div className="card mt-4 p-5">
     <div className="flex items-center gap-2"><ShieldCheck size={17} className="text-brand"/><h3 className="font-semibold">Final Plan Review</h3>{warnings.length === 0 && <span className="ml-auto rounded-md bg-pos/10 px-2 py-1 text-xs text-pos">Ready for review</span>}</div>
     <div className="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -526,8 +529,8 @@ function PlanReview({ contribution, account, orderCount, plannedSpend, cashRemai
   </div>
 }
 
-function ClassificationReview({ rows, fallbackCount, accounts: _accounts }: { rows: Array<{ position: Position; bucket: Bucket; method: ReturnType<typeof bucketClassification>['method'] }>; fallbackCount: number; accounts: Account[] }) {
-  return <div className="card p-0"><div className="flex items-start gap-3 p-5"><ListChecks size={18} className="mt-0.5 text-brand"/><div><h3 className="font-semibold">Classification Review</h3><p className="mt-1 text-xs text-faint">Verify how each holding entered its allocation bucket. Growth fallbacks deserve manual review because no explicit ticker or name rule matched.</p></div><span className={clsx('ml-auto rounded-md px-2 py-1 text-xs', fallbackCount ? 'bg-[#38240f] text-[#e7c88f]' : 'bg-pos/10 text-pos')}>{fallbackCount} fallback</span></div><div className="max-h-[430px] overflow-auto"><table className="w-full min-w-[680px] text-sm"><thead><tr className="border-y border-border-soft text-left text-xs text-muted"><th className="px-5 py-2.5">Holding</th><th className="px-4 py-2.5">Account</th><th className="px-4 py-2.5">Bucket</th><th className="px-5 py-2.5">Classification source</th></tr></thead><tbody>{rows.map((r) => <tr key={r.position.id} className="border-b border-border-soft"><td className="px-5 py-3"><span className="font-semibold">{r.position.symbol}</span><span className="ml-2 text-xs text-faint">{r.position.name}</span></td><td className="px-4 py-3 text-xs text-muted">{r.position.accountId}</td><td className="px-4 py-3"><span className="rounded-md px-2 py-1 text-xs font-medium" style={{ color: BUCKET_COLOR[r.bucket], backgroundColor: `${BUCKET_COLOR[r.bucket]}15` }}>{r.bucket}</span></td><td className="px-5 py-3"><span className={clsx('text-xs', r.method === 'Growth fallback' ? 'text-[#e7c88f]' : 'text-muted')}>{r.method}</span></td></tr>)}</tbody></table></div></div>
+function ClassificationReview({rows,fallbackCount,accounts,onSetBucket}:{rows:Array<{position:Position}&ReturnType<typeof bucketClassification>>;fallbackCount:number;accounts:Account[];onSetBucket:(accountId:string,symbol:string,bucket:Bucket)=>void}) {
+  return <div className="card p-0"><div className="flex items-start gap-3 p-5"><ListChecks size={18} className="mt-0.5 text-brand"/><div><h3 className="font-semibold">Bucket assignments</h3><p className="mt-1 text-xs text-muted">Review the evidence and change any assignment. Your saved choices take priority after sync.</p></div><span className="ml-auto text-xs text-brand">{fallbackCount} need review</span></div><div className="max-h-[430px] overflow-auto"><table className="w-full min-w-[720px] text-sm"><thead><tr className="border-y border-border-soft text-left text-xs text-muted"><th className="px-5 py-2.5">Holding / account</th><th className="px-4 py-2.5">Bucket</th><th className="px-4 py-2.5">Confidence</th><th className="px-5 py-2.5">Why / risk context</th></tr></thead><tbody>{rows.map(r=><tr key={r.position.id} className="border-b border-border-soft"><td className="px-5 py-3"><strong>{r.position.symbol}</strong><div className="text-xs text-muted">{accounts.find(a=>a.id===r.position.accountId)?.name??r.position.accountId}</div></td><td className="px-4 py-3"><select aria-label={`Bucket for ${r.position.symbol} in ${r.position.accountId}`} value={r.confidence==='low'?'':r.bucket} onChange={e=>onSetBucket(r.position.accountId,r.position.symbol,e.target.value as Bucket)} className="rounded-lg border border-border bg-surface-2 p-2 text-xs">{r.confidence==='low'&&<option value="" disabled>Confirm bucket…</option>}{BUCKETS.map(bucket=><option key={bucket}>{bucket}</option>)}</select></td><td className="px-4 py-3 text-xs">{r.confidence}<div className="text-faint">{r.method}</div></td><td className="px-5 py-3 text-xs text-muted">{r.reason}{r.riskFlags.length>0&&<div className="mt-1 text-brand">{r.riskFlags.join(' · ')}</div>}</td></tr>)}</tbody></table></div></div>
 }
 
 function FallbackCorrections({ rows, accounts, onSetBucket }: { rows: Array<{ position: Position; bucket: Bucket }>; accounts: Account[]; onSetBucket: (accountId: string, symbol: string, bucket: Bucket) => void }) {
@@ -1117,10 +1120,10 @@ function RebalanceInsights({
       <div className="mb-1 flex items-center gap-2">
         <Activity size={18} className="text-brand" />
         <h3 className="text-lg font-semibold">Rebalance Insights</h3>
-        <span className="ml-2 rounded-md bg-surface-2 px-2 py-0.5 text-xs text-faint">50 / 100 / 200-day SMA</span>
+        <span className="ml-2 rounded-md bg-surface-2 px-2 py-0.5 text-xs text-faint">Trend + momentum + risk</span>
       </div>
       <p className="mb-4 text-xs text-faint">
-        Each holding scored against its moving averages. Price above the 200-day with the averages stacked (50 &gt; 100 &gt; 200) signals a healthy uptrend; below the 200-day and stacked the other way flags weakness. Weakest first.
+        Price trends combine moving-average alignment, 1/3/6-month momentum, slopes and available risk evidence. Confidence and entry warnings explain when to wait. These are price signals; income distributions are excluded. Weakest first.
       </p>
 
       {!hasData && (
@@ -1136,7 +1139,7 @@ function RebalanceInsights({
           <div className="mb-4 flex flex-wrap gap-2 text-xs">
             <span className="rounded-md bg-[#123024] px-2 py-1 font-medium text-[#3fd88a]">{counts.strong} in strong uptrend</span>
             <span className="rounded-md bg-[#33161d] px-2 py-1 font-medium text-[#f2607a]">{counts.weak} weak / caution</span>
-            <span className="rounded-md bg-surface-2 px-2 py-1 font-medium text-muted">{trims.length} trim candidate{trims.length === 1 ? '' : 's'}</span>
+            <span className="rounded-md bg-surface-2 px-2 py-1 font-medium text-muted">{trims.length} review candidate{trims.length === 1 ? '' : 's'}</span>
           </div>
 
           <div className="overflow-x-auto">
@@ -1148,7 +1151,7 @@ function RebalanceInsights({
                   <th className="px-3 py-2.5 text-right font-medium">vs 50d</th>
                   <th className="px-3 py-2.5 text-right font-medium">vs 100d</th>
                   <th className="px-3 py-2.5 text-right font-medium">vs 200d</th>
-                  <th className="px-3 py-2.5 text-center font-medium">Signal</th>
+                  <th className="px-3 py-2.5 text-center font-medium">Score / confidence</th><th className="px-3 py-2.5 text-center font-medium">Signal</th>
                   <th className="px-4 py-2.5 text-center font-medium">Action</th>
                 </tr>
               </thead>
@@ -1166,6 +1169,7 @@ function RebalanceInsights({
                     <VsCell v={h.vs50} />
                     <VsCell v={h.vs100} />
                     <VsCell v={h.vs200} />
+                    <td className="px-3 py-3 text-center"><strong className="num">{h.score}</strong><div className="text-xs text-muted">{h.confidence} confidence</div><details className="mt-1 text-xs"><summary className="cursor-pointer text-brand">Why</summary><div className="min-w-40 p-2 text-left text-muted">{h.note}<div className="mt-2">{h.scoreBreakdown.map(row=><div key={row.label}>{row.label}: {row.score>0?'+':''}{row.score}</div>)}</div></div></details></td>
                     <td className="px-3 py-3 text-center">
                       <span className={clsx('rounded-md px-2 py-0.5 text-[11px] font-medium', SIGNAL_STYLE[h.signal].cls)}>
                         {SIGNAL_STYLE[h.signal].label}
@@ -1182,28 +1186,28 @@ function RebalanceInsights({
             </table>
           </div>
 
-          {/* Suggested sell tickets for trim candidates */}
+          {/* Suggested sell tickets for review candidates */}
           {trims.length > 0 && (
             <div className="mt-5 rounded-xl border border-[#3a2a12] bg-[#241a0c]/60 p-4">
               <div className="mb-1 flex items-center gap-2">
                 <ClipboardList size={16} className="text-[#f0a94a]" />
-                <h4 className="font-semibold text-[#e7c88f]">Suggested Sell Tickets</h4>
+                <h4 className="font-semibold text-[#e7c88f]">Weak trends to review</h4>
                 <span className="text-xs text-faint">{placed.size}/{trims.length} placed</span>
               </div>
               <p className="mb-3 text-xs text-[#e7c88f]/80">
-                Holdings below their 200-day trend. Review each, place it in your brokerage, and check it off. <span className="font-semibold">This app never places orders for you.</span>
+                Holdings below their 200-day trend. Review distribution-adjusted returns, size, costs and taxes before deciding whether to reduce them. <span className="font-semibold">This section prepares review notes; it does not submit sells.</span>
               </p>
               <div className="space-y-2">
                 {trims.map((h) => {
                   const k = h.accountId + h.symbol
-                  const ticket = `SELL ${h.shares} ${h.symbol} @ market (${accName(h.accountId)}) ≈ ${usd(h.value)}`
+                  const ticket = `REVIEW ${h.symbol} (${accName(h.accountId)}): ${h.shares} shares held, value ${usd(h.value)}. ${h.note}`
                   return (
                     <div key={k} className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-surface px-3 py-2.5 text-sm">
                       <input type="checkbox" checked={placed.has(k)} onChange={() => togglePlaced(k)} className="h-4 w-4 accent-[#3fd88a]" />
-                      <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-[#33161d] text-[#f2607a]">SELL</span>
+                      <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-[#33161d] text-[#f2607a]">REVIEW</span>
                       <span className="num font-semibold">{h.shares}</span>
                       <span className="font-semibold">{h.symbol}</span>
-                      <span className="text-xs text-faint">@ market · {accName(h.accountId)}</span>
+                      <span className="text-xs text-faint">shares held · {accName(h.accountId)}</span>
                       <TrendingDown size={13} className="text-[#f2607a]" />
                       <span className={clsx('num ml-auto', placed.has(k) && 'text-faint line-through')}>≈ {usd(h.value)}</span>
                       <button

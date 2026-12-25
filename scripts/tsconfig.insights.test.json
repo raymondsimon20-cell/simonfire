@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.allocation.test.json","compilerOptions":{"outDir":"/tmp/simonfire-insights-tests"},"include":["test-insights.ts"]}

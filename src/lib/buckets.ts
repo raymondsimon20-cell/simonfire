@@ -4,6 +4,7 @@
 import type { Position, Transaction } from './types'
 import { normTicker } from './plan'
 import { dividendStats, type DividendStats } from './calc'
+import { isAllocationBucket } from './position-buckets'
 
 export type Bucket = 'Growth' | 'CEFs' | 'High Yield' | 'Leveraged'
 export const BUCKETS: Bucket[] = ['Growth', 'CEFs', 'High Yield', 'Leveraged']
@@ -23,7 +24,7 @@ add('Growth', [
   'SPYG', 'MCD', 'COST', 'NVDA', 'AMZN', 'BRK.B', 'BRKB', 'MSTR', 'KGC', 'AAAU', 'QQQ', 'ITA',
   'AAPL', 'GOOGL', 'META', 'MSFT', 'IWM', 'IVV', 'SPY', 'VOO', 'VTI', 'VXUS', 'VYM', 'VGT',
   'QQQM', 'RSP', 'SCHB', 'SCHD', 'SCHG', 'SGOV', 'USFR', 'WEEK', 'GLD', 'IAU', 'IEF', 'BLOK',
-  'COWS', 'DEFI', 'DOG', 'CASH', 'HIBL', 'FNGD', 'BND', 'AGG', 'DJIA',
+  'COWS', 'DEFI', 'CASH', 'BND', 'AGG', 'DJIA',
 ])
 add('CEFs', [
   'CLM', 'CRF', 'GOF', 'ECAT', 'BDJ', 'BGY', 'BST', 'EOI', 'EOS', 'ETV', 'EVT', 'GAB', 'GDV',
@@ -31,7 +32,7 @@ add('CEFs', [
 ])
 add('Leveraged', [
   'CURE', 'FAS', 'FAZ', 'FNGU', 'LABU', 'NVDL', 'SDOW', 'SOXL', 'SPXL', 'SPXS', 'SQQQ', 'SRTY',
-  'TECL', 'TNA', 'TQQQ', 'TSLL', 'UPRO', 'UVXY', 'UDOW', 'UMDD', 'URTY', 'FNGO', 'BULZ',
+  'TECL', 'TNA', 'TQQQ', 'TSLL', 'UPRO', 'UVXY', 'UDOW', 'UMDD', 'URTY', 'FNGO', 'BULZ', 'HIBL', 'FNGD', 'DOG',
 ])
 add('High Yield', [
   'AMZY', 'NVDY', 'MSTY', 'PLTY', 'TSYY', 'GDXY', 'YMAX', 'QQQI', 'SPYI', 'BTCI', 'NIHI', 'IAUI',
@@ -41,37 +42,61 @@ add('High Yield', [
   'MSTW', 'CHPY', 'GLDI', 'QDTY', 'BRKW', 'WDTE', 'GPTY', 'COIY', 'ULTP',
 ])
 
-// Name-based heuristics for anything not in the map.
-function classifyByName(name: string): Bucket {
-  const n = name.toUpperCase()
-  if (
-    /\b[23]X\b|ULTRAPRO|ULTRA PRO|DIREXION DAILY|GRANITESHARES 2X|LEVERAGED ETN|BULL 3X|BEAR 3X|ULTRA VIX|MICROSECTORS/.test(n)
-  )
-    return 'Leveraged'
-  if (
-    /OPTION INCOME|WEEKLYPAY|WEEKLY PAY|YIELDMAX|YIELDBOOST|0DTE|HIGH INCOME|ENHANCED OPTION|COVERED CALL|PREMIUM INCOME|OPTION PREMIUM|WEEKLY OPTION|OPTION STRATEGY|TARGET \d+ INCOME|TARGET INCOME|DAILY TARGET/.test(n)
-  )
-    return 'High Yield'
-  if (/CLOSED[- ]END|TERM TRUST|INCOME TRUST|DIVIDEND TRUST|STRATEGIC (VALUE|OPPORTUNITIES)|TOTAL RETURN FUND/.test(n))
-    return 'CEFs'
-  return 'Growth'
+export type BucketClassificationMethod = 'Manual override' | 'Shared ticker override' | 'Ticker map' | 'Name heuristic' | 'Underlying ticker' | 'Growth fallback'
+export interface BucketClassification {
+  bucket: Bucket
+  method: BucketClassificationMethod
+  confidence: 'high' | 'medium' | 'low'
+  reason: string
+  riskFlags: string[]
+}
+
+const INVERSE = new Set(['DOG', 'FAZ', 'FNGD', 'SDOW', 'SPXS', 'SQQQ', 'SRTY'])
+// Identify known option-income tickers independently of bucket membership:
+// income allocations also include REITs, futures and other payout strategies.
+const OPTION_INCOME = new Set(['JEPI', 'JEPQ', 'DIVO', 'FEPI', 'AIPI', 'QQQI', 'SPYI', 'BTCI', 'QDTE', 'XDTE', 'RDTE', 'IWMY', 'QQQY', 'GLDI', 'KLIP', 'YMAX', 'MSTY', 'NVDY', 'AMZY', 'TSLY', 'CONY', 'ULTY'])
+
+function nameSignals(name: string) {
+  const n = name.toUpperCase().replace(/[−–—]/g, '-').replace(/\s+/g, ' ').trim()
+  const ultraShort = /\bULTRA\s*(?:PRO\s*)?SHORT\b(?![- ]*(?:TERM|DURATION|BOND))/.test(n)
+  const inverse = ultraShort || /\bINVERSE\b|(?:^|[\s(])-\s*(?:\d+(?:\.\d+)?\s*(?:X\b|×)|100\s*%)|\bDAILY\b.*\bBEAR\b|\bSHORT\s+(?:S&P|NASDAQ|DOW|RUSSELL|QQQ|BITCOIN|TREASUR)/.test(n)
+  const leveraged = ultraShort || /\b(?:[2-9](?:\.\d+)?|1\.[1-9]\d*)\s*(?:X\b|×)|\b[2-9]00\s*%|\bLEVERAGED\b|\bULTRA\s*PRO(?:SHORT)?\b|\bPROSHARES ULTRA\b|\bULTRA\s+VIX\b|\bDIREXION DAILY\b|\bMICROSECTORS\b/.test(n)
+  const coveredCall = /\bCOVERED[- ]*CALL\b|\bBUY[- ]*WRITE\b|\bOPTION(?:S)?[- ]+(?:INCOME|PREMIUM|STRATEGY)\b|\b(?:YIELDMAX|YIELDBOOST|0DTE)\b|\bENHANCED OPTION\b|\bWEEKLY OPTION\b/.test(n)
+  const income = coveredCall || /\bWEEKLY[- ]?PAY\b|\bHIGH INCOME\b|\bPREMIUM INCOME\b|\bTARGET (?:\d+ )?INCOME\b|\bDAILY TARGET\b/.test(n)
+  const cef = /\bCLOSED[- ]END\b|\bTERM TRUST\b|\bINCOME TRUST\b|\bDIVIDEND TRUST\b|\bSTRATEGIC (?:VALUE|OPPORTUNITIES)\b|\bTOTAL RETURN FUND\b/.test(n)
+  return { inverse, leveraged, coveredCall, income, cef }
+}
+
+export function bucketClassification(p: Position): BucketClassification {
+  // Contract descriptions can contain strategy words unrelated to their
+  // underlying. Inherit the underlying ticker; don't classify the option name.
+  const key = normTicker(p.isOption ? p.underlying ?? '' : p.symbol)
+  const signals = nameSignals(p.isOption ? '' : p.name || p.symbol)
+  const riskFlags: string[] = []
+  if ((MAP[key] === 'Leveraged' && key !== 'DOG') || signals.leveraged) riskFlags.push('leveraged')
+  if (INVERSE.has(key) || signals.inverse) riskFlags.push('inverse')
+  if (OPTION_INCOME.has(key) || signals.coveredCall) riskFlags.push('covered-call')
+  if (p.isOption) riskFlags.push(p.optionType==='Put'&&p.shares>0?'protection':'option exposure')
+  const context = p.isOption ? `Underlying ${p.underlying || 'unknown'}: ` : ''
+  if (isAllocationBucket(p.allocationBucket)) return {
+    bucket: p.allocationBucket,
+    method: p.allocationBucketSource === 'shared' ? 'Shared ticker override' : 'Manual override',
+    confidence: 'high', reason: `${context}${p.allocationBucketSource === 'shared' ? 'Shared ticker choice' : 'Explicit account choice'} takes precedence over automatic classification.`, riskFlags,
+  }
+  if (MAP[key]) return {
+    bucket: MAP[key], method: p.isOption ? 'Underlying ticker' : 'Ticker map', confidence: 'high',
+    reason: `${context}${key} is in the explicit ${MAP[key]} ticker map.`, riskFlags,
+  }
+  const bucket = signals.inverse || signals.leveraged ? 'Leveraged' : signals.income ? 'High Yield' : signals.cef ? 'CEFs' : 'Growth'
+  const matched = signals.inverse ? 'inverse exposure' : signals.leveraged ? 'leveraged exposure' : signals.coveredCall ? 'covered-call / option-income strategy' : signals.income ? 'income strategy' : signals.cef ? 'closed-end fund / trust' : ''
+  return {
+    bucket, method: matched ? 'Name heuristic' : 'Growth fallback', confidence: matched ? 'medium' : 'low',
+    reason: matched ? `${context}Name indicates ${matched}; verify the fund mandate.` : `${context}No recognized ticker or strategy name; Growth is an unverified fallback.`, riskFlags,
+  }
 }
 
 export function bucketOf(p: Position): Bucket {
-  if (p.allocationBucket) return p.allocationBucket
-  const key = normTicker(p.isOption && p.underlying ? p.underlying : p.symbol)
-  if (MAP[key]) return MAP[key]
-  return classifyByName(p.name || p.symbol)
-}
-
-export type BucketClassificationMethod = 'Manual override' | 'Shared ticker override' | 'Ticker map' | 'Name heuristic' | 'Underlying ticker' | 'Growth fallback'
-export function bucketClassification(p: Position): { bucket: Bucket; method: BucketClassificationMethod } {
-  if (p.allocationBucket) return { bucket: p.allocationBucket, method: p.allocationBucketSource === 'shared' ? 'Shared ticker override' : 'Manual override' }
-  const inherited = !!(p.isOption && p.underlying)
-  const key = normTicker(inherited ? p.underlying! : p.symbol)
-  if (MAP[key]) return { bucket: MAP[key], method: inherited ? 'Underlying ticker' : 'Ticker map' }
-  const bucket = classifyByName(p.name || p.symbol)
-  return { bucket, method: bucket === 'Growth' ? 'Growth fallback' : 'Name heuristic' }
+  return bucketClassification(p).bucket
 }
 
 export interface BucketStat {
@@ -106,9 +131,16 @@ export function bucketStats(positions: Position[], transactions: Transaction[], 
   } as Record<Bucket, BucketStat>
 
   let total = 0
-  // dividendStats already combines accounts and scales payments to all current
-  // shares, so attribute each symbol's run rate exactly once.
-  const symSeen = new Set<string>()
+  // dividendStats combines accounts. Allocate each symbol's run rate by its
+  // positive long equity value, independent of account/position ordering.
+  const positiveValueBySym = new Map<string, number>()
+  for (const p of positions) {
+    const value = p.shares * p.lastPrice
+    if (!p.isOption && p.shares > 0 && Number.isFinite(value) && value > 0) {
+      const key = normTicker(p.symbol)
+      positiveValueBySym.set(key, (positiveValueBySym.get(key) ?? 0) + value)
+    }
+  }
   for (const p of positions) {
     const b = bucketOf(p)
     const value = p.shares * p.lastPrice
@@ -116,10 +148,9 @@ export function bucketStats(positions: Position[], transactions: Transaction[], 
     buckets[b].count += 1
     total += value
     const key = normTicker(p.symbol)
-    if (!p.isOption && p.shares > 0) buckets[b].yieldValue += value
-    if (!p.isOption && p.shares > 0 && !symSeen.has(key)) {
-      symSeen.add(key)
-      buckets[b].runRateIncome += runRateBySym.get(key) ?? 0
+    if (!p.isOption && p.shares > 0 && Number.isFinite(value) && value > 0) {
+      buckets[b].yieldValue += value
+      buckets[b].runRateIncome += (runRateBySym.get(key) ?? 0) * value / positiveValueBySym.get(key)!
     }
   }
   let blendedIncome = 0

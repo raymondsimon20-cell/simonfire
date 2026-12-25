@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { allocationOrders, allocationProjection, allocationPriorityReason, type AllocationHolding } from '../src/lib/allocation-engine'
+import { allocationOrders, allocationProjection, allocationPriorityReason, allocationDestinationEligible, type AllocationHolding } from '../src/lib/allocation-engine'
 import type { Bucket } from '../src/lib/buckets'
 import { contributionBudget } from '../src/lib/contribution-budget'
 import { spendingExclusionKey } from '../src/lib/spending'
-import type { Account, Transaction } from '../src/lib/types'
+import type { Account, Transaction, Position } from '../src/lib/types'
 
 const budgets = { Growth: 300, CEFs: 0, 'High Yield': 0, Leveraged: 0 }
 const row = (symbol: string, value: number, price = 10, trendScore?: number): AllocationHolding => ({ symbol, name: symbol, value, price, annualIncome: value * .04, trendScore, trendSignal: trendScore == null ? undefined : trendScore >= 80 ? 'strong' : trendScore > 0 ? 'healthy' : 'weak' })
@@ -51,6 +51,27 @@ assert.equal(p.addedIncome, 12)
 assert.equal(p.yieldAfter, .04)
 assert.equal(allocationProjection(holdings, []).valueAfter, 3000)
 
+const restricted={...holdings,Growth:[{...row('UNREVIEWED',500,10,100),classificationConfidence:'low' as const},{...row('STRETCHED',500,10,100),trendEligible:false},row('OK',500,10,60)]}
+assert.deepEqual(allocationOrders(budgets,restricted,true,'priority').map(r=>r.symbol),['OK'],'uncertain buckets and stretched signals never enter priority buys')
+const concentrated=allocationOrders(budgets,{...holdings,Growth:[row('ONE',0,10,100)]},true,'priority',{maxHoldingWeightPct:20})
+assert.equal(concentrated.length,0,'a single holding cannot satisfy a 20% ceiling on its own')
+const conflict={...holdings,Growth:[{...row('CONFLICT',500,10,100),classificationConfidence:'low' as const},row('OK',500,10,60)]}
+assert.equal(allocationOrders(budgets,conflict,true,'trend').find(r=>r.symbol==='CONFLICT')?.reason.includes('trend weight +0%'),true,'unreviewed bucket cannot gain a trend tilt')
+for(const sizing of ['priority','gaps','equal','trend'] as const){
+ const repeated={Growth:[row('SAME',0,10,100)],CEFs:[row('SAME',0,10,100)],'High Yield':[],Leveraged:[]}
+ const same=allocationOrders({...budgets,Growth:300,CEFs:300},repeated,true,sizing,{maxHoldingWeightPct:20})
+ assert.ok(same.reduce((sum,r)=>sum+r.spend,0)<=120,'ticker limit spans accounts and buckets')
+}
+const sparse={Growth:[row('A',2500,100,100),row('B',2500,100,100),{...row('C',2500,100,100),trendEligible:false},row('D',2500,100,100),{...row('E',2500,100,100),trendEligible:false}],CEFs:[],'High Yield':[],Leveraged:[]}
+for(const whole of [true,false]){const orders=allocationOrders({...budgets,Growth:2000},sparse,whole,'priority',{maxHoldingWeightPct:20});const total=12500+orders.reduce((sum,r)=>sum+r.spend,0);for(const order of orders)assert.ok(order.value+order.spend<=total*.2+1e-8,'ceiling uses actual spending, excluding unallocated cash')}
+const diversified={...holdings,Growth:['A','B','C','D','E'].map(symbol=>row(symbol,0,10,100))}
+assert.equal(allocationOrders({...budgets,Growth:500},diversified,true,'priority',{maxHoldingWeightPct:20}).reduce((sum,r)=>sum+r.spend,0),500,'fully invested diversification remains possible under the cap')
+assert.equal(allocationOrders({...budgets,Growth:2000},sparse,true,'priority',{maxHoldingWeightPct:20,allowedSymbols:['A']}).length,0,'AI exclusions happen before final cap validation')
+const growth={id:'g',accountId:'a',symbol:'SAME',name:'Same',allocationBucket:'Growth',allocationBucketSource:'account'} as Position
+const income={...growth,id:'i',accountId:'b',allocationBucket:'High Yield'} as Position
+assert.equal(allocationDestinationEligible(income,'High Yield','a',[growth,income]),false,'a destination account cannot fulfill another account bucket assignment')
+assert.equal(allocationDestinationEligible(income,'High Yield','b',[growth,income]),true)
+assert.equal(allocationOrders(budgets,{...holdings,Growth:[{...row('NO',0,10,100),allocationAllowed:false}]},true,'equal').length,0,'account classification conflicts block every sizing mode')
 // Across different budgets, rounding can leave cash but never invent funding.
 for (const whole of [false, true]) for (const sizing of ['priority', 'gaps', 'equal', 'trend'] as const) {
   for (let budget = 1; budget <= 3000; budget += 37) {

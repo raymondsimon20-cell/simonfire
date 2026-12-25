@@ -45,7 +45,10 @@
     "test:protection-analysis": "node --experimental-strip-types scripts/test-protection-analysis.ts",
     "benchmark:position-search": "tsc -p scripts/tsconfig.position-benchmark.json && node /tmp/simonfire-position-benchmark/scripts/benchmark-position-search.js",
     "test:holdings-metrics": "tsc -p scripts/tsconfig.holdings-metrics.test.json && node /tmp/simonfire-holdings-metrics-tests/scripts/test-holdings-metrics.js",
-    "test:schwab-sync": "tsc -p scripts/tsconfig.schwab-sync.test.json && node /tmp/simonfire-schwab-sync-tests/scripts/test-schwab-sync.js"
+    "test:schwab-sync": "tsc -p scripts/tsconfig.schwab-sync.test.json && node /tmp/simonfire-schwab-sync-tests/scripts/test-schwab-sync.js",
+    "test:insights": "tsc -p scripts/tsconfig.insights.test.json && node /tmp/simonfire-insights-tests/scripts/test-insights.js",
+    "test:buckets": "tsc -p scripts/tsconfig.buckets.test.json && node /tmp/simonfire-buckets-tests/scripts/test-buckets.js",
+    "test:trend-history": "tsc -p scripts/tsconfig.trend-history.test.json && node /tmp/simonfire-trend-history-tests/scripts/test-trend-history.js"
   },
   "dependencies": {
     "@netlify/blobs": "^11.0.1",

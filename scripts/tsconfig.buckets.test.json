@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.dividends.test.json",
+  "compilerOptions": { "outDir": "/tmp/simonfire-buckets-tests" },
+  "include": ["test-buckets.ts"]
+}

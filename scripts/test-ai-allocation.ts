@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert'
-import { priceRiskEvidence, proxyRelationship, buildAllocationEvidence, validateAllocationEvidence, validateAllocationReview, filterAllocationShortlist, allocationShortlistIsCurrent, isCurrentHedgeQuote } from '../src/lib/ai-allocation'
+import { priceRiskEvidence, proxyRelationship, buildAllocationEvidence as buildRawAllocationEvidence, validateAllocationEvidence, validateAllocationReview, filterAllocationShortlist, allocationShortlistIsCurrent, isCurrentHedgeQuote } from '../src/lib/ai-allocation'
+const buildAllocationEvidence:typeof buildRawAllocationEvidence=(...args)=>{args[8]??=Date.parse(`${args[4]}T23:59:59Z`);return buildRawAllocationEvidence(...args)}
 import type { Position, Insights } from '../src/lib/types'
 const prices = Array.from({ length: 370 }, (_, i) => ({ date: new Date(Date.parse('2026-10-23') - (369 - i) * 86400000).toISOString().slice(0, 10), value: 100 + i }))
 const metrics = priceRiskEvidence(prices)
@@ -11,12 +12,14 @@ assert.equal(priceRiskEvidence(prices.slice(0, 20)).return3m, null)
 assert.equal(priceRiskEvidence([{ date: '2026-01-01', value: 100 }, { date: '2026-01-02', value: 50 }]).maxDrawdown, -.5)
 assert.ok(Math.abs(proxyRelationship(prices, prices).beta! - 1) < 1e-8)
 assert.equal(proxyRelationship(prices.slice(0, 10), prices).beta, null)
-const position: Position = { id: 'private-id', accountId: 'private-account', symbol: 'ABC', name: 'Private label', shares: 100, avgCost: 80, lastPrice: 100, prevClose: 99, dividendsReceived: 20 }
+const position: Position = { id: 'private-id', accountId: 'private-account', symbol: 'ABC', name: 'Private label', allocationBucket:'Growth', shares: 100, avgCost: 80, lastPrice: 100, prevClose: 99, dividendsReceived: 20 }
 const insights: Insights = { generatedAt: '2026-10-23T12:00:00Z', bySymbol: { ABC: { symbol: 'ABC', price: 100, sma50: 95, sma100: 90, sma200: 85, history: 370, risk: metrics, proxies: { QQQ: { beta: 1, correlation: 1, observations: 253 }, SPY: { beta: .8, correlation: .9, observations: 253 } } } } }
 const evidence = buildAllocationEvidence([position], insights, { Growth: 100, CEFs: 0, 'High Yield': 0, Leveraged: 0 }, 1000, '2026-10-23')
 assert.equal(evidence.horizonMonths, 12)
 assert.deepEqual(evidence.monitorMonths, [3, 6])
 assert.equal(evidence.candidates[0].eligible, true)
+assert.equal(buildRawAllocationEvidence([position],{...insights,generatedAt:'2026-10-24T01:00:00Z'},{},0,'2026-10-23','live',null as any,undefined,Date.parse('2026-10-24T01:05:00Z')).candidates[0].eligible,true,'late UTC sync remains fresh on the prior New York brokerage date')
+assert.equal(buildAllocationEvidence([{...position,allocationBucket:undefined}],insights,{},0,'2026-10-23').candidates[0].eligible,false,'AI shortlist excludes unreviewed bucket fallbacks')
 assert.equal(evidence.proxies[0].beta, 1)
 assert.ok(!JSON.stringify(evidence).includes('private-account'))
 assert.ok(!JSON.stringify(evidence).includes('Private label'))

@@ -1,6 +1,6 @@
 import { PROTECTION_SHOCKS, type ProtectionAiEvidence, type ProtectionAiScenario } from './portfolio-protection'
 import type { Insights, Position } from './types'
-import { bucketOf, BUCKETS } from './buckets'
+import { bucketOf, bucketClassification, BUCKETS } from './buckets'
 import { holdingInsight } from './insights'
 import { existingProxyPutOffset, isActiveProtectivePut, portfolioPutHedge } from './hedge'
 
@@ -56,12 +56,13 @@ export function buildAllocationEvidence(positions: Position[], insights: Insight
   const exposure = holdings.reduce((s, p) => s + p.shares * p.lastPrice, 0)
   const values = new Map<string, number>(); const first = new Map<string, Position>()
   for (const p of holdings) { values.set(p.symbol, (values.get(p.symbol) ?? 0) + p.shares * p.lastPrice); if (!first.has(p.symbol)) first.set(p.symbol, p) }
-  const age = Date.parse(asOf) - Date.parse(insights?.generatedAt ?? '')
-  const fresh = finite(age) && age >= -86400000 && age <= 7 * 86400000
+  const age = now - Date.parse(insights?.generatedAt ?? '')
+  const fresh = finite(age) && age >= -60000 && age <= 7 * 86400000
   const candidates = [...values].map(([symbol, value]) => {
-    const p = first.get(symbol)!; const snapshot = insights?.bySymbol[symbol]; const trend = holdingInsight(p, snapshot)
+    const p = first.get(symbol)!; const snapshot = insights?.bySymbol[symbol]; const trend = holdingInsight(p,snapshot,{generatedAt:insights?.generatedAt,now})
     const risk = snapshot?.risk ?? null; const riskAge = Date.parse(asOf) - Date.parse(risk?.asOf ?? '')
-    const eligible = fresh && riskAge >= 0 && riskAge <= 7 * 86400000 && risk?.return12m != null && risk.annualizedVolatility != null && !risk.largeMoveWarning && trend?.available === 3 && ['strong', 'healthy'].includes(trend.signal)
+    const consistentBucket=new Set(holdings.filter(r=>r.symbol===symbol).map(bucketOf)).size===1
+    const eligible = consistentBucket && trend?.buyEligible===true && bucketClassification(p).confidence!=='low' && fresh && riskAge >= 0 && riskAge <= 7 * 86400000 && risk?.return12m != null && risk.annualizedVolatility != null && !risk.largeMoveWarning && trend?.available === 3 && ['strong', 'healthy'].includes(trend.signal)
     const weight = exposure ? value / exposure : 0; const bucket = bucketOf(p)
     const bucketValue = holdings.filter((r) => bucketOf(r) === bucket).reduce((s, r) => s + r.shares * r.lastPrice, 0)
     const distribution = holdings.find((r) => r.symbol === symbol && finite(r.annualDividend) && r.annualDividend >= 0)?.annualDividend

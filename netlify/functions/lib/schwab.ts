@@ -1,3 +1,4 @@
+import { buildTrendHistory } from '../../../src/lib/trend-history'
 import { priceRiskEvidence, proxyRelationship } from '../../../src/lib/ai-allocation'
 // Shared Schwab Trader API helpers for the Netlify Functions.
 // Server-side only. Secrets come from env; OAuth tokens are stored in Netlify Blobs.
@@ -494,6 +495,7 @@ async function buildTwrSeries(
       sma100: smaOf(closes, 100),
       sma200: smaOf(closes, 200),
       history: closes.length,
+      ...buildTrendHistory((sortedDates.get(sym) ?? []).map((date) => ({ date, value: m.get(date)! }))),
       risk: priceRiskEvidence((sortedDates.get(sym) ?? []).map((date) => ({ date, value: m.get(date)! }))),
       proxies: Object.fromEntries(['QQQ', 'SPY'].map((proxy) => [proxy, proxyRelationship(
         (sortedDates.get(sym) ?? []).map((date) => ({ date, value: m.get(date)! })),

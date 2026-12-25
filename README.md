@@ -2,6 +2,12 @@
 
 SimonFIRE is a personal portfolio, income, and allocation tracker for Schwab accounts. It combines live brokerage data, imported accounting records, saved balance history, and review tools to explain portfolio equity, income, spending, and funding.
 
+## Allocation and signal evidence
+
+Allocation uses dated 50/100/200-day averages plus 1/3/6-month price momentum, average slopes, RSI and available volatility/drawdown evidence. Signals expose their score components, confidence and entry warnings. Incomplete, stale, future-dated, anomalous or extended signals cannot qualify for priority buys. Older snapshots still work with reduced confidence; sync adds the new history fields without another market-data request. These measures describe price history, excluding distributions.
+
+Every bucket assignment displays its source, confidence and risk flags, with editable account-specific overrides that persist through sync. Unrecognized Growth fallbacks require review before priority allocation. Income from a ticker assigned to different buckets is attributed proportionally. Buy plans enforce a configurable per-ticker concentration ceiling (20% by default), including holdings across buckets; dollars that cannot fit remain unassigned. AI shortlists use the same eligibility checks.
+
 ## Portfolio protection
 
 **Find best protection** evaluates every holding in the selected Schwab account, including historical QQQ exposure, existing puts, debt, financing, maintenance and the equity floor. A best tested protection choice remains visible whether the account is unhedged or HOLD is preferred. Automatic roll selection follows current inventory and picks the next expiring supported put; the review links the existing close leg with the replacement and shows net cost. Each account is evaluated independently. Estimates use the supported QQQ hedge universe and a bounded search, not a guarantee or a search of every market contract. Missing broker evidence remains visible, and all orders require Schwab preview and user confirmation.

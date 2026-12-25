@@ -393,6 +393,10 @@ export interface HedgeRoll {
 }
 
 export interface SmaSnapshot {
+  asOf?:string
+  momentum1m?:number|null; momentum3m?:number|null; momentum6m?:number|null
+  sma50Slope20?:number|null; sma200Slope20?:number|null
+  rsi14?:number|null; drawdownFromHigh?:number|null
   risk?: import('./ai-allocation').PriceRiskEvidence
   proxies?: Record<string, import('./ai-allocation').ProxyRelationship>
   symbol: string

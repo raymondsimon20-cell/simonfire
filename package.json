@@ -53,7 +53,8 @@
     "test:trend-history": "tsc -p scripts/tsconfig.trend-history.test.json && node /tmp/simonfire-trend-history-tests/scripts/test-trend-history.js",
     "test:ledger": "tsc -p scripts/tsconfig.ledger.test.json && node /tmp/simonfire-ledger-tests/scripts/test-ledger.js",
     "test:ledger-reconciliation": "tsc -p scripts/tsconfig.ledger-reconciliation.test.json && node /tmp/simonfire-ledger-reconciliation-tests/scripts/test-ledger-reconciliation.js",
-    "test:ledger-pages": "node scripts/test-ledger-pages.mjs"
+    "test:ledger-pages": "node scripts/test-ledger-pages.mjs",
+    "test:portfolio-storage": "tsc -p scripts/tsconfig.portfolio-storage.test.json && node /tmp/simonfire-portfolio-storage-tests/scripts/test-portfolio-storage.js"
   },
   "dependencies": {
     "@netlify/blobs": "^11.0.1",

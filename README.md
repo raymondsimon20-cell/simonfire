@@ -78,9 +78,11 @@ Equity and option order requests go through Netlify Functions. Live placement is
 
 ## Data and persistence
 
-The React store caches app data in browser `localStorage`. Sample data is available without a backend. A production deployment also uses Netlify Blobs for Schwab tokens, shared preferences and transaction overrides, balance history, and rotating backups.
+The full portfolio, transactions, statements and review decisions save in IndexedDB, with acknowledgement only after the transaction commits. This avoids the small `localStorage` quota as accounting history grows. Startup loads the saved portfolio before mounting the app. The previous `simonfire.data.v1` copy migrates in full and is removed only after a successful database commit; failed reads or migration do not silently replace a portfolio with sample data. Small display settings and older AI caches still use `localStorage`. Sample data is available without a backend. A production deployment also uses Netlify Blobs for Schwab tokens, shared preferences and transaction overrides, balance history, and rotating backups.
 
 Shared records include transaction classifications and reviews, funding decisions, allocation targets, and the new scoring workspaces (weights, evidence, filters, Focus settings and research candidates), plus account DRIP notes and imported accounting authorities. These records are included in app backups. Older browser caches migrate only when no saved record exists; newer timestamps win per workspace or account election. Concurrent edits to the same workspace can replace that workspace; refresh shared settings to pull other-device edits. Device display settings, older calculator-input caches and AI-review caches remain local. Allocation shows local/shared save status and a retry action; other pages show actual save failures. A failed shared load keeps the device copy and blocks publishing it until the shared copy can be loaded. The app is a personal deployment; it does not currently provide a multi-user sign-in and per-user storage model.
+
+Device saves are serialized so older writes cannot finish over a newer edit. A pending or failed device save warns before leaving the page; errors retain the prior database copy and show a retry action. Browser data can still be removed by the browser or user, so exported and server backups remain important.
 
 CSV/PDF parsing occurs in the browser. Imported records and preferences can subsequently be saved to the configured backend or included in backups; imports should not be treated as browser-only storage.
 
@@ -179,6 +181,7 @@ npm run test:allocation
 npm run test:allocation-research
 npm run test:ledger
 npm run test:ledger-reconciliation
+npm run test:portfolio-storage
 npm run test:hedge
 npm run test:twr
 npm run test:balance-snapshots

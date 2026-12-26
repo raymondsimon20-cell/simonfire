@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.review-cache.test.json","compilerOptions":{"lib":["ES2022","DOM"],"outDir":"/tmp/simonfire-portfolio-storage-tests"},"include":["test-portfolio-storage.ts"]}

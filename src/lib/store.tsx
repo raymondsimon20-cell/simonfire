@@ -1,3 +1,4 @@
+import {portfolioStorage} from './portfolio-storage'
 import {prepareAllocationHydration,mergeAllocationRecordsForClient} from './allocation-sync'
 import {mergeAllocationRecords,migrateAllocationCaches,restoreAllocationRecords,validateAllocationWorkspace,stampAllocationWorkspace,stampHoldingElection,allocationElectionKey} from './allocation-persistence'
 import {EMPTY_ALLOCATION_WORKSPACE,type AllocationWorkspace} from './allocation-workspace'
@@ -104,71 +105,37 @@ function classifyKnownOthers(d: AppData) {
   }
 }
 
-const STORAGE_KEY = 'simonfire.data.v1'
 export const DEFAULT_INCOME_PLAN: IncomePlan = { annualW2Target: 0, monthlySpending: 0, estimatedTaxRate: 20, distributionCutPct: 20, cashReserveMonths: 6, marginEquityAlertPct: 50, concentrationAlertPct: 15, incomeCoverageAlertPct: 100 }
 export const DEFAULT_FRESHNESS = { positions: 7, transactions: 14, realizedPl: 30 }
 
-// ---- Persistence (swap this module for a Supabase-backed one later) ----
+// Full device snapshots use IndexedDB; shared preference syncing is separate.
 let allocationLoadWarnings:string[]=[]
 function allocationStorage(){try{return window.localStorage}catch{return null}}
-function load(): AppData {
+function prepareStoredData(saved:AppData|null):AppData {
   allocationLoadWarnings=[]
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (raw) {
-      const parsed = JSON.parse(raw) as AppData
-      if (parsed && parsed.version === 1) {
-        parsed.transactionOverrides = migrateTransactionOverrides(parsed.transactions, parsed.accounts, parsed.transactionOverrides)
-        if (!parsed.keepList) parsed.keepList = DEFAULT_KEEP
-        if (!parsed.soldSymbols) parsed.soldSymbols = []
-        if (!parsed.tagRules) parsed.tagRules = []
-        if (!parsed.bucketOverrides) parsed.bucketOverrides = {}
-        parsed.incomePlan = { ...DEFAULT_INCOME_PLAN, ...(parsed.incomePlan ?? {}) }
-        if (!parsed.spendingExclusions) parsed.spendingExclusions = []
-        if (!parsed.archivedTransactions) parsed.archivedTransactions = []
-        if (!parsed.importHistory) parsed.importHistory = []
-        parsed.freshnessThresholds = { ...DEFAULT_FRESHNESS, ...(parsed.freshnessThresholds ?? {}) }
-        applyPositionBuckets(parsed.positions, parsed.bucketOverrides)
-        // Backfill sample analytics for datasets stored before these existed.
-        if (parsed.source === 'sample' && (!parsed.twr || !parsed.insights)) {
-          const s = buildSeed()
-          if (!parsed.twr) parsed.twr = s.twr
-          if (!parsed.insights) parsed.insights = s.insights
-        }
-        classifyKnownOthers(parsed)
-        applyRulesTo(parsed)
-        if (!parsed.symbolRules) parsed.symbolRules = []
-        resolveDividendSymbols(parsed.positions, parsed.transactions, parsed.symbolRules)
-        populateRealizedProfitLoss(parsed.positions, parsed.transactions)
-        applyRealizedPlOverrides(parsed.transactions, parsed.realizedPlOverrides)
-        Object.assign(parsed,migrateAllocationCaches(parsed,allocationStorage(),Date.now(),allocationLoadWarnings))
-        return parsed
-      }
-    }
-  } catch {
-    /* ignore */
+  const parsed=saved??buildSeed()
+  parsed.transactionOverrides = migrateTransactionOverrides(parsed.transactions, parsed.accounts, parsed.transactionOverrides)
+  parsed.keepList ??= DEFAULT_KEEP
+  parsed.soldSymbols ??= []
+  parsed.tagRules ??= []
+  parsed.bucketOverrides ??= {}
+  parsed.incomePlan = {...DEFAULT_INCOME_PLAN,...parsed.incomePlan}
+  parsed.spendingExclusions ??= []
+  parsed.archivedTransactions ??= []
+  parsed.importHistory ??= []
+  parsed.freshnessThresholds = {...DEFAULT_FRESHNESS,...parsed.freshnessThresholds}
+  applyPositionBuckets(parsed.positions,parsed.bucketOverrides)
+  if(parsed.source==='sample'&&(!parsed.twr||!parsed.insights)){
+    const seed=buildSeed();parsed.twr ??= seed.twr;parsed.insights ??= seed.insights
   }
-  const seed = buildSeed()
-  Object.assign(seed,migrateAllocationCaches(seed,allocationStorage(),Date.now(),allocationLoadWarnings))
-  applyRulesTo(seed)
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(seed))
-  } catch {
-    /* ignore */
-  }
-  return seed
-}
-
-// State is replaced, never edited in place, so an object that was already
-// written does not need to be serialized again.
-let lastSaved: AppData | null = null
-function save(data: AppData) {
-  if (data === lastSaved) return true
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
-    lastSaved = data
-    return true
-  } catch { return false }
+  classifyKnownOthers(parsed)
+  applyRulesTo(parsed)
+  parsed.symbolRules ??= []
+  resolveDividendSymbols(parsed.positions,parsed.transactions,parsed.symbolRules)
+  populateRealizedProfitLoss(parsed.positions,parsed.transactions)
+  applyRealizedPlOverrides(parsed.transactions,parsed.realizedPlOverrides)
+  Object.assign(parsed,migrateAllocationCaches(parsed,allocationStorage(),Date.now(),allocationLoadWarnings))
+  return parsed
 }
 
 function sharedPreferences(data: AppData): SharedPreferences {
@@ -240,7 +207,7 @@ const uid = () => 'x' + Math.random().toString(36).slice(2, 10)
 export type GlobalDateRange = '30' | '90' | '365' | 'all'
 
 export interface SettingsPersistence {
-  local:'saved'|'error';shared:'loading'|'saving'|'saved'|'error';message?:string;lastSyncedAt?:string;warnings:string[]
+  local:'saving'|'saved'|'error';localMessage?:string;shared:'loading'|'saving'|'saved'|'error';message?:string;lastSyncedAt?:string;warnings:string[]
 }
 interface StoreCtx {
   settingsPersistence:SettingsPersistence
@@ -316,8 +283,25 @@ export interface ImportPayload {
 
 const Ctx = createContext<StoreCtx | null>(null)
 
-export function StoreProvider({ children }: { children: ReactNode }) {
-  const [data, setData] = useState<AppData>(() => load())
+export function StoreProvider({children}:{children:ReactNode}) {
+  const [boot,setBoot]=useState<{data?:AppData;error?:string}>({})
+  const [attempt,setAttempt]=useState(0)
+  useEffect(()=>{
+    let cancelled=false
+    void portfolioStorage.load().then(result=>{
+      if(cancelled)return
+      if(!result.ok){setBoot({error:result.message});return}
+      try{setBoot({data:prepareStoredData(result.data)})}
+      catch{setBoot({error:'Your saved portfolio could not be opened. It has not been replaced. Retry or use your recovery backup.'})}
+    })
+    return()=>{cancelled=true}
+  },[attempt])
+  if(!boot.data)return <main className="grid min-h-screen place-items-center bg-bg p-6 text-ink"><div className="max-w-lg rounded-xl border border-border-soft p-6"><h1 className="text-lg font-semibold">{boot.error?'Saved portfolio unavailable':'Opening your saved portfolio…'}</h1>{boot.error?<><p role="alert" className="mt-3 text-sm leading-6 text-muted">{boot.error}</p><button onClick={()=>{setBoot({});setAttempt(n=>n+1)}} className="mt-4 rounded-lg bg-brand/15 px-4 py-2 text-sm font-semibold text-brand">Retry opening portfolio</button></>:<p role="status" className="mt-2 text-sm text-muted">Loading transactions and saved reviews.</p>}</div></main>
+  return <LoadedStoreProvider initialData={boot.data}>{children}</LoadedStoreProvider>
+}
+
+function LoadedStoreProvider({children,initialData}:{children:ReactNode;initialData:AppData}) {
+  const [data,setData]=useState<AppData>(initialData)
   const [savedScope, setSavedScope] = useState<string>(() => localStorage.getItem('simonfire.scope') || 'all')
   // The chosen account survives reloads and syncs; one that no longer exists
   // falls back to every account.
@@ -329,13 +313,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [dateRange, setDateRangeState] = useState<GlobalDateRange>(() => (localStorage.getItem('simonfire.date-range') as GlobalDateRange) || '365')
   const sharedBaseline=useRef<SharedPreferences>(sharedPreferences(data))
   const [sharedReady, setSharedReady] = useState(false)
-  const [localSaveError,setLocalSaveError]=useState(false)
-  const [sharedState,setSharedState]=useState<Omit<SettingsPersistence,'local'|'warnings'>>({shared:'loading'})
+  const [deviceSave,setDeviceSave]=useState<{status:'saving'|'saved'|'error';message?:string}>({status:'saving'})
+  const saveSequence=useRef(0)
+  const [sharedState,setSharedState]=useState<Omit<SettingsPersistence,'local'|'localMessage'|'warnings'>>({shared:'loading'})
   const [settingsWarnings]=useState(()=>[...new Set(allocationLoadWarnings)])
   const [syncAttempt,setSyncAttempt]=useState(0)
-  const saveAndReport=useCallback((next:AppData)=>{const saved=save(next);setLocalSaveError(!saved);return saved},[])
-  const retrySettingsSync=useCallback(()=>{saveAndReport(data);setSharedReady(false);setSharedState({shared:'loading'});setSyncAttempt(n=>n+1)},[saveAndReport,data])
-  const settingsPersistence=useMemo<SettingsPersistence>(()=>({...sharedState,local:localSaveError?'error':'saved',warnings:settingsWarnings}),[sharedState,localSaveError,settingsWarnings])
+  const saveAndReport=useCallback((next:AppData)=>{
+    const sequence=++saveSequence.current
+    setDeviceSave(previous=>previous.status==='saving'?previous:{status:'saving'})
+    return portfolioStorage.save(next).then(result=>{
+      if(sequence===saveSequence.current)setDeviceSave(result.ok?{status:'saved'}:{status:'error',message:result.message})
+      return result.ok
+    })
+  },[])
+  const retrySettingsSync=useCallback(()=>{void saveAndReport(data);setSharedReady(false);setSharedState({shared:'loading'});setSyncAttempt(n=>n+1)},[saveAndReport,data])
+  const settingsPersistence=useMemo<SettingsPersistence>(()=>({...sharedState,local:deviceSave.status,localMessage:deviceSave.message,warnings:settingsWarnings}),[sharedState,deviceSave,settingsWarnings])
   const undoRef = useRef<AppData | null>(null)
   const [undoLabel, setUndoLabel] = useState('')
   const setDateRange = useCallback((range: GlobalDateRange) => {
@@ -343,9 +335,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('simonfire.date-range', range)
   }, [])
 
-  useEffect(() => {
-    saveAndReport(data)
-  }, [data,saveAndReport])
+  useEffect(()=>{void saveAndReport(data)},[data,saveAndReport])
+  useEffect(()=>{
+    if(deviceSave.status==='saved')return
+    const protect=(event:BeforeUnloadEvent)=>{event.preventDefault();event.returnValue=''}
+    window.addEventListener('beforeunload',protect)
+    return()=>window.removeEventListener('beforeunload',protect)
+  },[deviceSave.status])
 
   useEffect(() => {
     if (data.source === 'sample') return

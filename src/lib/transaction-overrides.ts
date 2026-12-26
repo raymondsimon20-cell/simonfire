@@ -96,8 +96,11 @@ export function cleanTransactionOverrides(input: unknown): Overrides {
     if (row.type && categories.has(row.type)) cleaned.type = row.type
     if (typeof row.symbol === 'string' && /^[A-Z0-9./^-]{1,32}$/i.test(row.symbol.trim())) cleaned.symbol = row.symbol.trim().toUpperCase()
     if (typeof row.duplicateReviewed === 'boolean') cleaned.duplicateReviewed = row.duplicateReviewed
-    if (row.fundingReview?.kind === 'auto' || row.fundingReview?.kind === 'external') cleaned.fundingReview = { kind: row.fundingReview.kind }
-    else if (row.fundingReview?.kind === 'internal' && typeof row.fundingReview.pairId === 'string' && /^[a-zA-Z0-9-]{1,100}$/.test(row.fundingReview.pairId)) cleaned.fundingReview = { kind: 'internal', pairId: row.fundingReview.pairId }
+    const baseType=row.fundingReview&&'baseType' in row.fundingReview&&row.fundingReview.baseType&&categories.has(row.fundingReview.baseType)?row.fundingReview.baseType:undefined
+    if (row.fundingReview?.kind === 'auto') cleaned.fundingReview = { kind: 'auto' }
+    else if(row.fundingReview?.kind==='bookkeeping')cleaned.fundingReview={kind:'bookkeeping',...(baseType?{baseType}:{})}
+    else if(row.fundingReview?.kind==='external')cleaned.fundingReview={kind:'external',...(baseType?{baseType}:{}),...(row.fundingReview.purpose==='funding'||row.fundingReview.purpose==='spending'?{purpose:row.fundingReview.purpose}:{})}
+    else if (row.fundingReview?.kind === 'internal' && typeof row.fundingReview.pairId === 'string' && /^[a-zA-Z0-9-]{1,100}$/.test(row.fundingReview.pairId)) cleaned.fundingReview = { kind: 'internal', pairId: row.fundingReview.pairId,...(baseType?{baseType}:{}),...(Number.isFinite(row.fundingReview.fee)&&row.fundingReview.fee!>=0&&row.fundingReview.fee!<=1e9?{fee:row.fundingReview.fee}:{}) }
     if (Array.isArray(row.tags)) cleaned.tags = row.tags.filter((tag) => typeof tag === 'string' && tag.length <= 160).slice(0, 100)
     if (cleaned.review !== undefined || cleaned.type || cleaned.symbol || cleaned.duplicateReviewed != null || cleaned.tags || cleaned.fundingReview) Object.defineProperty(result, key, { value: cleaned, enumerable: true, configurable: true, writable: true })
   }

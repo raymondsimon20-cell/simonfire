@@ -36,7 +36,7 @@ export const HOLDING_REFERENCE: HoldingReference[] = [
     ['AAPL', 'Apple', 'Technology equity'],
   ] as const).map(([symbol, name, role]) => ({ symbol, name, role, bucket: 'Growth' as const })),
   ...([
-    ['CLM', 'Cornerstone Strategic Value Fund', 'Equity CEF; review NAV reinvestment'],
+    ['CLM', 'Cornerstone Strategic Investment Fund', 'Equity CEF; review NAV reinvestment'],
     ['CRF', 'Cornerstone Total Return Fund', 'Equity CEF; review NAV reinvestment'],
     ['GOF', 'Guggenheim Strategic Opportunities Fund', 'Multi-sector income CEF'],
     ['ECAT', 'BlackRock ESG Capital Allocation Term Trust', 'Multi-asset term CEF'],
@@ -75,4 +75,37 @@ const referenceBySymbol = new Map(HOLDING_REFERENCE.map(row => [normTicker(row.s
 export function holdingReference(symbol: string): HoldingReference | undefined {
   const key=normTicker(symbol)
   return referenceBySymbol.get(key)
+}
+
+// Issuer policy observations, checked against these public sources on 2026-10-15.
+// Policies describe intended cadence, not guaranteed payments or broker elections.
+export const ISSUER_INCOME_TERMS:Record<string,{cadence:string;source:string;checkedAt:string;dripTerms?:string;dripSource?:string;termsDate?:string}>={
+ CLM:{cadence:'Monthly (managed distribution policy)',source:'https://cornerstonestrategicinvestmentfund.com/assets/pdfs/other-info/Distributions.pdf',checkedAt:'2026-10-15',dripTerms:'New issuer shares use the lower of NAV or the prior five-trading-day average close. At a discount, the agent may buy in the market; commissions and exceptions can apply. Confirm broker participation separately.',dripSource:'https://cornerstonestrategicinvestmentfund.com/assets/pdfs/other-info/Dividend.pdf',termsDate:'2024-02-09'},
+ QDTE:{cadence:'Weekly (expected, not guaranteed)',source:'https://www.roundhillinvestments.com/etf/qdte/',checkedAt:'2026-10-15'},
+}
+export interface HoldingElection {accountId:string;symbol:string;drip:'reinvest'|'cash'|'unknown';cadence:string;terms:string;asOf:string;source:string}
+export function validateHoldingElection(raw:unknown,now=Date.now()):HoldingElection{
+ if(!raw||typeof raw!=='object')throw new Error('Invalid election evidence')
+ const r=raw as HoldingElection
+ if(typeof r.accountId!=='string'||!r.accountId||typeof r.symbol!=='string'||! /^[A-Z][A-Z0-9./-]{0,14}$/i.test(r.symbol)||!['reinvest','cash','unknown'].includes(r.drip))throw new Error('Invalid account, ticker or election')
+ const date=Date.parse(`${r.asOf}T00:00:00Z`)
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(r.asOf)||!Number.isFinite(date)||new Date(date).toISOString().slice(0,10)!==r.asOf||r.asOf>new Date(now).toISOString().slice(0,10))throw new Error('Invalid evidence date')
+ if(typeof r.source!=='string'||r.source.length>1000||!(/^(https:\/\/[^\s]+)$/.test(r.source)||/^document: .{10,}$/i.test(r.source)))throw new Error('Add a source URL or document: with a meaningful reference')
+ if(typeof r.cadence!=='string'||r.cadence.length>100||typeof r.terms!=='string'||r.terms.length>1000)throw new Error('Cadence or terms exceed the text limit')
+ return {accountId:r.accountId,symbol:normTicker(r.symbol),drip:r.drip,cadence:r.cadence.trim(),terms:r.terms.trim(),asOf:r.asOf,source:r.source.trim()}
+}
+export function holdingElectionStatus(evidence:HoldingElection|undefined,now=Date.now()){
+ if(!evidence)return 'DRIP unavailable · account election not provided'
+ try{validateHoldingElection(evidence,now)}catch{return 'DRIP unavailable · evidence failed validation'}
+ const stale=now-Date.parse(evidence.asOf)>90*86400000
+ return `${stale?'Stale user-recorded':'User-recorded'} DRIP: ${evidence.drip==='reinvest'?'reinvest':evidence.drip==='cash'?'cash':'unknown'} · ${evidence.asOf} · not broker-verified`
+}
+/** Infer an observation from at least four distinct payment dates; do not turn
+ * that observation into an issuer promise. Irregular / special payments abstain. */
+export function observedIncomeCadence(dates:string[]):string|null{
+ const unique=[...new Set(dates.filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))))].sort()
+ if(unique.length<4)return null
+ const gaps=unique.slice(1).map((d,i)=>(Date.parse(d)-Date.parse(unique[i]))/86400000)
+ const inRange=(min:number,max:number)=>gaps.every(d=>d>=min&&d<=max)
+ return inRange(4,10)?'Weekly':inRange(11,18)?'Every two weeks':inRange(24,40)?'Monthly':inRange(75,105)?'Quarterly':inRange(165,200)?'Semiannual':inRange(340,390)?'Annual':null
 }

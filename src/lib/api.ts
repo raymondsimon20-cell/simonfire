@@ -2,6 +2,7 @@
 // Netlify (or running `netlify dev`); in a plain Vite/demo build the calls fail
 // gracefully and the UI falls back to CSV import.
 import type { ImportPayload } from './store'
+import {validateAllocationRecords} from './allocation-persistence'
 import type { AppData, HistoricalBalance, MonthlyBalanceSnapshot, SnapshotStatus } from './types'
 
 const FN = '/.netlify/functions'
@@ -15,31 +16,34 @@ export async function loadBalanceHistory(): Promise<{ snapshots: MonthlyBalanceS
   } catch { return null }
 }
 
-export type SharedPreferences = Pick<AppData, 'statementTransactions' | 'bucketOverrides' | 'tagRules' | 'symbolRules' | 'targetAlloc' | 'keepList' | 'soldSymbols' | 'incomePlan' | 'spendingExclusions' | 'realizedPlOverrides' | 'csvPositionAuthority' | 'csvTransactionAuthority' | 'importHistory' | 'freshnessThresholds' | 'savedTransactionViews' | 'transactionOverrides' | 'accountOpenMonths'> & { historicalBalances?: HistoricalBalance[] }
+export type SharedPreferences = Pick<AppData, 'statementTransactions' | 'bucketOverrides' | 'tagRules' | 'symbolRules' | 'targetAlloc' | 'keepList' | 'soldSymbols' | 'incomePlan' | 'spendingExclusions' | 'realizedPlOverrides' | 'csvPositionAuthority' | 'csvTransactionAuthority' | 'importHistory' | 'freshnessThresholds' | 'savedTransactionViews' | 'transactionOverrides' | 'accountOpenMonths' | 'allocationWorkspaces' | 'holdingReferenceElections'> & { historicalBalances?: HistoricalBalance[] }
 
-export async function loadSharedPreferences(): Promise<SharedPreferences | null> {
-  try {
-    const response = await fetch(`${FN}/preferences`)
-    if (!response.ok) return null
-    const data = await response.json()
-    return data.preferences ?? null
-  } catch {
-    return null
-  }
+export type SharedPreferencesResult = {ok:true;preferences:SharedPreferences|null}|{ok:false;error:string}
+export async function loadSharedPreferencesResult(fetcher:typeof fetch=fetch):Promise<SharedPreferencesResult>{
+  try{
+    const response=await fetcher(`${FN}/preferences`,{cache:'no-store',signal:AbortSignal.timeout(15000)})
+    const body=await response.json().catch(()=>null)
+    if(!response.ok||body?.ok!==true||!(body.preferences===null||body.preferences&&typeof body.preferences==='object'&&!Array.isArray(body.preferences)))return {ok:false,error:'Shared settings could not be loaded. Your local settings are kept; retry before syncing.'}
+    return {ok:true,preferences:body.preferences}
+  }catch{return {ok:false,error:'Shared settings are unavailable. Your local settings are kept; retry when connected.'}}
 }
-
-export async function saveSharedPreferences(preferences: SharedPreferences): Promise<boolean> {
-  try {
-    const response = await fetch(`${FN}/preferences`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(preferences),
-    })
-    return response.ok
-  } catch {
-    return false
-  }
+export async function saveSharedPreferencesResult(preferences:SharedPreferences,fetcher:typeof fetch=fetch):Promise<SharedPreferencesResult>{
+  try{
+    const response=await fetcher(`${FN}/preferences`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(preferences),signal:AbortSignal.timeout(15000)})
+    const body=await response.json().catch(()=>null)
+    if(!response.ok||body?.ok!==true||!body.preferences||typeof body.preferences!=='object'||Array.isArray(body.preferences))return {ok:false,error:typeof body?.error==='string'?`Shared settings were not saved: ${body.error}`:'Shared settings were not saved. Your local copy is kept; retry syncing.'}
+    const requested=validateAllocationRecords(preferences),acknowledged=validateAllocationRecords(body.preferences)
+    for(const field of ['allocationWorkspaces','holdingReferenceElections'] as const)for(const [key,entry] of Object.entries(requested[field])){
+      const saved=acknowledged[field][key]
+      if(!saved||Date.parse(saved.updatedAt)<Date.parse(entry.updatedAt))return {ok:false,error:'Shared save did not confirm allocation settings. Update the deployed preferences function and retry.'}
+    }
+    return {ok:true,preferences:body.preferences}
+  }catch{return {ok:false,error:'Shared settings were not saved. Your local copy is kept; retry when connected.'}}
 }
+export async function loadSharedPreferences():Promise<SharedPreferences|null>{
+  const result=await loadSharedPreferencesResult();return result.ok?result.preferences:null
+}
+export async function saveSharedPreferences(preferences:SharedPreferences):Promise<boolean>{return (await saveSharedPreferencesResult(preferences)).ok}
 
 export interface BackupMetadata { id: string; createdAt: string; reason: string; positions: number; transactions: number }
 export async function saveBackup(data: AppData, reason = 'Automatic daily backup'): Promise<boolean> {

@@ -2,10 +2,11 @@ import type { Transaction, TwrPoint } from './types'
 import { flowsByDate } from './twr'
 import { isClosingSale } from './transaction-review'
 import { internalTransferIds, monthlyReturn, type StatementMonth } from './statement-history'
+import { isFundingJournal, transferFee, unresolvedFunding } from './funding-review'
 export { internalTransferIds }
 
 // Transaction earnings do not require reconstructed market-value history.
-export function incomeAndRealizedGains(transactions: Transaction[], fromDate: string, toDate: string) {
+export function incomeAndRealizedGains(transactions: Transaction[], fromDate: string, toDate: string, internal: ReadonlySet<string> = internalTransferIds(transactions)) {
   const txns = transactions.filter((t) => t.date >= fromDate && t.date <= toDate)
   const sum = (type: Transaction['type']) => txns.filter((t) => t.type === type).reduce((n, t) => n + t.amount, 0)
   const dividends = sum('Dividend')
@@ -13,7 +14,7 @@ export function incomeAndRealizedGains(transactions: Transaction[], fromDate: st
   const sales = txns.filter((t) => t.type === 'Sell')
   const realized = sales.reduce((n, t) => n + (t.pl ?? 0), 0)
   const marginInterest = -txns.filter((t) => t.type === 'Interest' && t.amount < 0).reduce((n, t) => n + t.amount, 0)
-  const fees = -sum('Fee')
+  const fees = -sum('Fee') + txns.reduce((sum, t) => sum + transferFee(t, internal), 0)
   const gross = dividends + interest + realized
   const missingPl = sales.filter((t) => isClosingSale(t) && t.pl == null).length
   const estimated = sales.some((t) => t.pl != null && t.plEstimated)
@@ -22,7 +23,7 @@ export function incomeAndRealizedGains(transactions: Transaction[], fromDate: st
 
 // Use endpoint dollar changes, not linked TWR steps or lifetime cost basis.
 // This reconciles the covered value series even when a TWR step is unusable.
-export function incomePerformance(series: TwrPoint[], transactions: Transaction[]) {
+export function incomePerformance(series: TwrPoint[], transactions: Transaction[], internal: ReadonlySet<string> = internalTransferIds(transactions)) {
   const points = [...series].sort((a, b) => a.date.localeCompare(b.date))
   if (points.length < 2 || points.some((p) => !Number.isFinite(p.value))) return null
   const start = points[0]
@@ -32,19 +33,21 @@ export function incomePerformance(series: TwrPoint[], transactions: Transaction[
   const sum = (type: Transaction['type']) => txns.filter((t) => t.type === type).reduce((n, t) => n + t.amount, 0)
   const dividends = sum('Dividend')
   const interest = txns.filter((t) => t.type === 'Interest' && t.amount > 0).reduce((n, t) => n + t.amount, 0)
-  const costs = -sum('Fee') - txns.filter((t) => t.type === 'Interest' && t.amount < 0).reduce((n, t) => n + t.amount, 0)
+  const fees = txns.reduce((sum, t) => sum + transferFee(t, internal), 0)
+  const costs = -sum('Fee') - txns.filter((t) => t.type === 'Interest' && t.amount < 0).reduce((n, t) => n + t.amount, 0) + fees
   const taxes = -sum('Tax Withholding')
-  const contributions = sum('Contribution') + sum('W-2')
-  const loans = sum('Loan')
-  const withdrawals = -sum('Withdrawal') - sum('Bill Payment')
-  const netFlows = [...flowsByDate(txns).values()].reduce((n, value) => n + value, 0)
+  const funding = txns.filter(t => !isFundingJournal(t) && !unresolvedFunding(t, internal))
+  const contributions = funding.filter(t => t.amount > 0 && (t.type === 'Contribution' || t.type === 'W-2' || t.type === 'Transfer')).reduce((n, t) => n + t.amount, 0)
+  const loans = funding.filter(t => t.type === 'Loan').reduce((n, t) => n + t.amount, 0)
+  const withdrawals = -funding.filter(t => t.amount < 0 && (t.type === 'Withdrawal' || t.type === 'Bill Payment' || t.type === 'Transfer')).reduce((n, t) => n + t.amount + transferFee(t, internal), 0)
+  const netFlows = [...flowsByDate(txns, internal).values()].reduce((n, value) => n + value, 0)
   const optionCash = netFlows - (contributions + loans - withdrawals)
   const investmentChange = end.value - start.value - netFlows
   const netIncome = dividends + interest - costs - taxes
   const priceChange = investmentChange - netIncome
   const retained = investmentChange - withdrawals
   const incomeAfterWithdrawals = netIncome - withdrawals
-  const needsReview = txns.filter((t) => ['Other', 'Transfer', 'Corporate Action'].includes(t.type)).length
+  const needsReview = txns.filter(t => unresolvedFunding(t, internal) || ['Other', 'Transfer', 'Corporate Action'].includes(t.type) && !isFundingJournal(t) && !internal.has(t.id)).length
   return { start, end, dividends, interest, costs, taxes, contributions, withdrawals, optionCash,
     investmentChange, netIncome, priceChange, retained, incomeAfterWithdrawals, needsReview }
 }
@@ -79,17 +82,17 @@ export function recordedIncomePerformance(rows: StatementMonth[], transactions: 
   const fromDate = `${first.month}-01`
   const toDate = last.asOf?.slice(0, 10) ?? `${last.month}-31`
   const txns = transactions.filter((t) => t.date >= fromDate && t.date <= toDate)
-  const internal = internalTransferIds(allTransactions.filter((t) => t.date >= fromDate && t.date <= toDate))
-  const outflows = txns.filter((t) => t.type === 'Withdrawal' || t.type === 'Bill Payment')
+  const internal = internalTransferIds(allTransactions)
+  const outflows = txns.filter(t => !isFundingJournal(t) && !unresolvedFunding(t, internal) && (t.type === 'Withdrawal' || t.type === 'Bill Payment' || t.type === 'Transfer' && internal.has(t.id)))
   const withdrawals = -outflows.filter((t) => !internal.has(t.id)).reduce((n, t) => n + t.amount, 0)
-  const internalOut = -outflows.filter((t) => internal.has(t.id)).reduce((n, t) => n + t.amount, 0)
+  const internalOut = -outflows.filter((t) => internal.has(t.id)).reduce((n, t) => n + t.amount + transferFee(t, internal), 0)
   return {
     fromMonth: first.month, toMonth: last.month, asOf: last.asOf, estimated: run.some((row) => row.statements.some((s) => s.source === 'Automatic snapshot')),
     beginning, ending, deposits, statementWithdrawals, income, costs, netIncome,
     investmentChange, priceChange: investmentChange - netIncome, withdrawals,
     taxWithheld, retained: investmentChange - withdrawals - taxWithheld, incomeAfterWithdrawals: netIncome - withdrawals - taxWithheld, internalOut,
-    // Only uncategorized cash rows can hide money leaving; journals already tagged
-    // Transfer or Corporate Action are deliberate.
-    needsReview: txns.filter((t) => t.type === 'Other' && t.amount !== 0).length,
+    // Missing or ambiguous transfer proof remains a review item even when its
+    // saved category is Withdrawal or Contribution.
+    needsReview: txns.filter(t => unresolvedFunding(t, internal) || t.type === 'Other' && t.amount !== 0 && !isFundingJournal(t)).length,
   }
 }

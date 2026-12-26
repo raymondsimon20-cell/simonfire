@@ -118,7 +118,7 @@ const transactions = [
   txn('opening', '2026-06-15', 'Contribution', 5000), // Partial June excluded.
   txn('july-bills', '2026-07-10', 'Bill Payment', -9000),
   txn('july-interest', '2026-07-31', 'Interest', -400),
-  txn('august-bills', '2026-08-10', 'Withdrawal', -10000),
+  txn('august-bills', '2026-08-10', 'Bill Payment', -10000),
   txn('august-fees', '2026-08-31', 'Fee', -600),
   txn('buy', '2026-07-20', 'Buy', -30000),
   txn('transfer', '2026-07-20', 'Transfer', -12000),
@@ -147,3 +147,52 @@ assert.equal(contributionBudget(account, 100000, [], '2026-09-21').reserved, nul
 assert.equal(contributionBudget(account, 100000, [transactions[8]], '2026-09-21').reserved, null)
 assert.equal(contributionBudget({ ...account, buyingPower: 12000 }, 100000, transactions, '2026-09-21', [spendingExclusionKey(transactions[3])]).reserved?.maxOrderSpend, 7000)
 console.log('expense budgeting passed: completed months, account scope, exclusions, reclassification, cash and margin reserves')
+
+// Six-factor rankings keep safety independent of evidence points.
+const six=rankAllocationHoldings({...holdings,Growth:[row('SAFE',1000,10,60),{...row('BLOCKED',1000,10,100),trendEligible:false}]},budgets,100,{}, {weightsByBucket:{Growth:{sma:0,totalReturn:0,income:0,nav:0,maintenance:0,catchUp:100}},evidence:[],snapshots:{},accountId:'a',now:Date.parse('2026-10-15T18:00:00Z')})
+assert.ok(six.Growth.every(r=>r.factorScore!=null&&r.factorScore.coverage===100),'six-factor ranking reports coverage')
+assert.deepEqual(allocationOrders(budgets,six,true,'priority').map(r=>r.symbol),['SAFE'],'a high factor score cannot unblock a weak trend')
+const newClassified={id:'research:a:NEW',accountId:'a',symbol:'NEW',name:'Unknown issuer',shares:0,allocationBucket:'CEFs',allocationBucketSource:'account'} as Position
+assert.equal(allocationDestinationEligible(newClassified,'CEFs','a',[]),true,'explicit candidate classification applies in its destination account')
+assert.equal(allocationDestinationEligible(newClassified,'CEFs','a',[],{'a|NEW':'Growth'}),false,'saved destination override still wins over a research choice')
+for(const sizing of ['equal','gaps','trend','priority'] as const){
+ const unheld={...holdings,Growth:[...holdings.Growth,{...row('NEW',0,10,100),candidate:true}]}
+ const orders=allocationOrders(budgets,unheld,true,sizing,{maxHoldingWeightPct:40})
+ assert.ok(orders.some(r=>r.symbol==='NEW'),'a classified, quoted, healthy unheld ticker participates in '+sizing)
+ assert.ok(orders.reduce((s,r)=>s+r.spend,0)<=budgets.Growth)
+ assert.equal(allocationOrders(budgets,unheld,true,sizing,{allowedSymbols:['AAA']}).some(r=>r.symbol==='NEW'),false,'AI/filter shortlist excludes new candidates too')
+}
+
+// A researched price must revalue every account holding before portfolio gaps
+// and the ticker-wide concentration ceiling are calculated.
+import {revalueAllocationPositions,allocationFocusCandidates} from '../src/lib/allocation-engine'
+import {filterAllocationUniverse} from '../src/lib/allocation-filters'
+const owned=[{id:'a',accountId:'a',symbol:'BRK.B',shares:10,lastPrice:10},{id:'b',accountId:'b',symbol:'BRK/B',shares:5,lastPrice:10},{id:'c',accountId:'a',symbol:'OTHER',shares:100,lastPrice:10}] as Position[]
+const repriced=revalueAllocationPositions(owned,[{symbol:'BRKB',price:100}])
+assert.deepEqual(repriced.map(p=>p.shares*p.lastPrice),[1000,500,1000])
+assert.deepEqual(owned.map(p=>p.lastPrice),[10,10,10],'quote modeling never mutates imported holdings')
+assert.equal(repriced.reduce((s,p)=>s+p.shares*p.lastPrice,0),2500)
+const repricedHoldings={...holdings,Growth:[row('BRK.B',1500,100,100),row('OTHER',1000,10,100)]}
+const rankedRepriced=rankAllocationHoldings(repricedHoldings,budgets,50)
+assert.equal(rankedRepriced.Growth.find(r=>r.symbol==='BRK.B')!.priorityGap,0,'fresh total ticker exposure is already above the recalculated 50% ceiling')
+const focusRows={...holdings,Growth:[{...row('UNAFFORDABLE',0,100,100),priorityGap:50,priorityScore:100},{...row('AFFORDABLE',0,25,80),priorityGap:200,priorityScore:90}]}
+const focusOne={name:'One',include:[],exclude:[],minScore:0,focusCount:1,maxWeightPct:100}
+assert.deepEqual(filterAllocationUniverse(allocationFocusCandidates(focusRows,budgets,true),focusOne).map(r=>r.symbol),['AFFORDABLE'],'whole-share room is checked before top-N')
+assert.deepEqual(filterAllocationUniverse(allocationFocusCandidates(focusRows,{...budgets,Growth:50},true),focusOne).map(r=>r.symbol),['AFFORDABLE'],'bucket budget must afford the minimum share before top-N')
+assert.deepEqual(filterAllocationUniverse(allocationFocusCandidates(focusRows,budgets,false),focusOne).map(r=>r.symbol),['UNAFFORDABLE'],'fractional mode uses its actual smaller share increment')
+import {allocationModeledAccounts} from '../src/lib/allocation-engine'
+import {marginCapacity} from '../src/lib/margin'
+const brokerAccount={...account,buyingPower:50000,sma:30000}
+const valued=[{id:'p',accountId:account.id,symbol:'HELD',shares:1000,lastPrice:100}] as Position[]
+const down=revalueAllocationPositions(valued,[{symbol:'HELD',price:70}])
+const modeledAccount=allocationModeledAccounts([brokerAccount],valued,down)[0]
+assert.equal(modeledAccount.equity,30000,'reported equity adjusts by the full 30k held-price loss')
+assert.equal(modeledAccount.cash,brokerAccount.cash);assert.equal(modeledAccount.marginBalance,brokerAccount.marginBalance)
+assert.equal(modeledAccount.buyingPower,50000);assert.equal(modeledAccount.sma,30000)
+assert.equal(brokerAccount.equity,60000,'broker account data is not mutated')
+assert.equal(marginCapacity(modeledAccount,70000)?.maxOrderSpend,0,'repriced equity below the floor pauses buys even with old reported equity present')
+assert.equal(contributionBudget(modeledAccount,70000,transactions,'2026-09-21').reserved?.maxOrderSpend,0)
+const modest=revalueAllocationPositions(valued,[{symbol:'HELD',price:95}])
+const hardCapped=allocationModeledAccounts([{...brokerAccount,buyingPower:12000,sma:7000}],valued,modest)[0]
+assert.equal(marginCapacity(hardCapped,95000)?.maxOrderSpend,7000,'SMA remains a hard cap after equity repricing')
+assert.equal(marginCapacity({...hardCapped,buyingPower:5000},95000)?.maxOrderSpend,5000,'buying power remains a hard cap')

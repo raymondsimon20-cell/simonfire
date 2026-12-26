@@ -1,4 +1,4 @@
-import { isFundingJournal } from './funding-review'
+import { fundingTransfers, isFundingJournal, transferFee, unresolvedFunding } from './funding-review'
 import type { Account, BalanceSnapshot, HistoricalBalance, MonthlyBalanceSnapshot, SnapshotFlows, Transaction } from './types'
 
 export function brokerageDate(at: string | Date = new Date()) {
@@ -15,11 +15,21 @@ export function previousMonth(month: string) {
   return new Date(Date.UTC(year, number - 2, 1)).toISOString().slice(0, 7)
 }
 
-export function snapshotFlows(transactions: Transaction[], accountId: string, date: string, available: boolean): SnapshotFlows {
+export function snapshotFlows(transactions: Transaction[], accountId: string, date: string, available: boolean, internalIds: ReadonlySet<string> = fundingTransfers(transactions).ids): SnapshotFlows {
   const totals: SnapshotFlows = { deposits: 0, withdrawals: 0, dividendsInterest: 0, expenses: 0, available, reviewRequired: false }
   for (const row of transactions) {
     if (row.accountId !== accountId || row.date.slice(0, 7) !== date.slice(0, 7) || row.date > date) continue
     if (!Number.isFinite(row.amount)) { totals.reviewRequired = true; continue }
+    if (isFundingJournal(row)) continue
+    if (unresolvedFunding(row, internalIds)) { totals.reviewRequired = true; continue }
+    if (internalIds.has(row.id)) {
+      const fee = transferFee(row, internalIds)
+      const principal = row.amount + fee
+      if (principal > 0) totals.deposits += principal
+      else totals.withdrawals += principal
+      totals.expenses -= fee
+      continue
+    }
     if (row.type === 'Contribution' || row.type === 'W-2' || (row.type === 'Loan' && row.amount > 0)) totals.deposits += row.amount
     else if (row.type === 'Loan') totals.withdrawals += row.amount
     else if (row.type === 'Withdrawal' || row.type === 'Bill Payment') totals.withdrawals += row.amount
@@ -64,12 +74,15 @@ export function mergeSnapshotMonths(existing: MonthlyBalanceSnapshot[], incoming
 // that was saved without transaction coverage. Never turn a truly empty or
 // unavailable ledger into invented cash flows.
 export function hydrateSnapshotFlows(months: MonthlyBalanceSnapshot[], accounts: Account[], transactions: Transaction[]) {
+  // Match once using every account and date, including partners arriving after
+  // a captured month-end. Filtering first would invalidate an otherwise proven fee.
+  const internalIds = fundingTransfers(transactions).ids
   return months.map((month) => {
     const account = accounts.find((candidate) => candidate.mask === month.accountMask || candidate.mask.endsWith(month.accountMask) || month.accountMask.endsWith(candidate.mask))
     if (!account) return month
     const hasLedgerForAccount = transactions.some((transaction) => transaction.accountId === account.id)
     if (!hasLedgerForAccount) return month
-    const hydrate = (snapshot: BalanceSnapshot): BalanceSnapshot => ({ ...snapshot, flows: snapshotFlows(transactions, account.id, snapshot.date, true) })
+    const hydrate = (snapshot: BalanceSnapshot): BalanceSnapshot => ({ ...snapshot, flows: snapshotFlows(transactions, account.id, snapshot.date, true, internalIds) })
     return { ...month, first: hydrate(month.first), latest: hydrate(month.latest) }
   })
 }

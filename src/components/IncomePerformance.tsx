@@ -1,5 +1,5 @@
 import clsx from 'clsx'
-import { incomePerformance, recordedIncomePerformance } from '../lib/income-performance'
+import { incomePerformance, internalTransferIds, recordedIncomePerformance } from '../lib/income-performance'
 import { monthLabel, pct, posNeg, shortDate, usd } from '../lib/format'
 import type { Transaction, TwrPoint } from '../lib/types'
 import type { StatementMonth } from '../lib/statement-history'
@@ -7,7 +7,7 @@ import type { StatementMonth } from '../lib/statement-history'
 export function IncomePerformance({ points, transactions, sample = false, recorded = [], fromMonth = '', allTransactions }: { points: TwrPoint[]; transactions: Transaction[]; sample?: boolean; recorded?: StatementMonth[]; fromMonth?: string; allTransactions?: Transaction[] }) {
   const measured = recordedIncomePerformance(recorded, transactions, fromMonth, allTransactions ?? transactions)
   if (measured) return <RecordedPerformance r={measured} sample={sample}/>
-  const result = incomePerformance(points, transactions)
+  const result = incomePerformance(points, transactions, internalTransferIds(allTransactions ?? transactions))
   if (!result) return <section className="mt-5 rounded-2xl border border-white/[.07] p-5"><h2 className="font-semibold">Income & capital performance</h2><p className="mt-2 text-sm text-muted">Not enough value history for this period. Sync your account or select a longer date range.</p></section>
   const r = result
   const rows: [string, number][] = [

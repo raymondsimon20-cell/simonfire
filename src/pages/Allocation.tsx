@@ -23,29 +23,65 @@ import { contributionBudget } from '../lib/contribution-budget'
 import { AllocationMix } from '../components/AllocationMix'
 import { AllocationHoldings } from '../components/AllocationHoldings'
 import { RebalancePriorities } from '../components/RebalancePriorities'
+import { AllocationEvidenceEditor } from '../components/AllocationEvidenceEditor'
+import { AllocationResearch } from '../components/AllocationResearch'
+import { AllocationFilters } from '../components/AllocationFilters'
+import { EMPTY_ALLOCATION_WORKSPACE, type AllocationWorkspace } from '../lib/allocation-workspace'
+import { evidenceKey, mergeAllocationEvidence } from '../lib/allocation-evidence'
+import { filterAllocationUniverse } from '../lib/allocation-filters'
+import { candidateHolding, researchPosition, researchAiCandidate } from '../lib/allocation-research'
+import { revalueAllocationPositions, allocationFocusCandidates, allocationModeledAccounts } from '../lib/allocation-engine'
+import { AllocationSaveStatus } from '../components/AllocationSaveStatus'
+import { holdingInsight } from '../lib/insights'
 import { allocationBucketBudgets, balanceAllocationTargets, rankAllocationHoldings, allocationUsableBudget } from '../lib/allocation-engine'
 
 const roundWeights = (buckets: Record<Bucket, { weight: number }>): Record<string, number> => {
   const weights=Object.fromEntries(BUCKETS.map(b=>[b,buckets[b].weight*100]))
   return BUCKETS.some(b=>weights[b]>0)?balanceAllocationTargets(weights)!:weights
 }
-const EMPTY_TREND_WEIGHTS:Partial<Record<Bucket,number>>={}
 
 export default function Allocation() {
   const { positions, transactions, scope } = useScoped()
-  const { data, setTargetAlloc, setPositionBucket, setIncomePlan, setScope } = useStore()
+  const { data, setTargetAlloc, setPositionBucket, setIncomePlan, setScope, setAllocationWorkspace } = useStore()
   const internalIds = useInternalTransferIds()
 
-  const allocationPositions = useMemo(() => positions.filter((row) => !row.isOption && row.shares > 0), [positions])
-  const stats = useMemo(() => bucketStats(allocationPositions, transactions), [allocationPositions, transactions])
-  const { buckets, total, blendedYield } = stats
-  const [tab, setTab] = useState<'targets' | 'plan' | 'orders' | 'holdings'>('targets')
   const cacheScope = `${data.source ?? 'sample'}:${scope}`
+  const [evidenceClock, setEvidenceClock] = useState(() => Date.now())
+  useEffect(() => { const timer = window.setInterval(() => setEvidenceClock(Date.now()), 60000); return () => window.clearInterval(timer) }, [])
+  const [savedInputs, setSavedInputs, inputSaveError] = useReviewCache<Record<string, { contribution: number; mode: 'contribution' | 'rebalance'; wholeShares: boolean; account: string; maxPositionPct?:number;applyPriorityScores?:boolean;trendWeightByBucket?:Partial<Record<Bucket,number>> }>>('simonfire.allocation.inputs.v1', {})
+  const savedInput = savedInputs[cacheScope]
+  const maxPositionPct=savedInput?.maxPositionPct??20
+  const setMaxPositionPct=(maxPositionPct:number)=>patchInput({maxPositionPct})
+  const applyPriorityScores=savedInput?.applyPriorityScores!==false
+  const requestedContribution = savedInput?.contribution ?? 2000
+  const planMode = savedInput?.mode ?? 'contribution'
+  const wholeShares = savedInput?.wholeShares ?? true
+  const patchInput = (patch: Partial<NonNullable<typeof savedInput>>) => setSavedInputs((previous) => ({ ...previous, [cacheScope]: { ...(previous[cacheScope] ?? { contribution: 2000, mode: 'contribution', wholeShares: true, account: scope !== 'all' ? scope : data.accounts[0]?.id ?? '' }), ...patch } }))
+  const setContribution = (contribution: number) => patchInput({ contribution })
+  const setPlanMode = (mode: 'contribution' | 'rebalance') => patchInput({ mode })
+  const setWholeShares = (wholeShares: boolean) => patchInput({ wholeShares })
+  const sizing = data.incomePlan?.allocationSizing ?? 'priority'
+  const setSizing = (allocationSizing: AllocationSizing) => setIncomePlan({ ...DEFAULT_INCOME_PLAN, ...data.incomePlan, allocationSizing })
+  const chosenOrderAccount = savedInput?.account ?? (scope !== 'all' ? scope : data.accounts[0]?.id ?? '')
+  const setOrderAccount = (account: string) => patchInput({ account })
+  const eligibleOrderAccounts = data.accounts.filter((account) => scope === 'all' || account.id === scope)
+  const orderAccount = scope !== 'all' ? scope : eligibleOrderAccounts.some((account) => account.id === chosenOrderAccount) ? chosenOrderAccount : eligibleOrderAccounts[0]?.id ?? ''
+  const selectedOrderAccount = data.accounts.find((account) => account.id === orderAccount)
+  const workspace=data.allocationWorkspaces?.[cacheScope]?.value??EMPTY_ALLOCATION_WORKSPACE
+  const patchWorkspace=(changes:Partial<AllocationWorkspace>)=>setAllocationWorkspace(cacheScope,changes)
+  const currentCandidates=workspace.candidates.filter(c=>c.accountId===orderAccount)
+  const researchQuotes=currentCandidates.filter(c=>candidateHolding(c,orderAccount,[],evidenceClock)).map(c=>({symbol:c.symbol,price:c.price}))
+  const modeledPositions=revalueAllocationPositions(positions,researchQuotes)
+  const modeledAllPositions=revalueAllocationPositions(data.positions,researchQuotes)
+  const modeledAccounts=allocationModeledAccounts(data.accounts,data.positions,modeledAllPositions)
+  const modeledOrderAccount=modeledAccounts.find(account=>account.id===orderAccount)
+  const allocationPositions = modeledPositions.filter(row=>!row.isOption&&row.shares>0)
+  const stats = bucketStats(allocationPositions,transactions)
+  const {buckets,total,blendedYield}=stats
+  const [tab,setTab]=useState<'targets'|'plan'|'orders'|'holdings'>('targets')
   const [savedShortlists, setSavedShortlists, shortlistSaveError] = useReviewCache<Record<string, { symbols: string[]; key: string; expiresAt: number }>>('simonfire.ai.allocation.shortlists.v1', {})
   const aiShortlist = savedShortlists[cacheScope] ?? null
   const setAiShortlist = (selection: { symbols: string[]; key: string; expiresAt: number } | null) => setSavedShortlists((previous) => { const next = { ...previous }; if (selection) next[cacheScope] = selection; else delete next[cacheScope]; return next })
-  const [evidenceClock, setEvidenceClock] = useState(() => Date.now())
-  useEffect(() => { const timer = window.setInterval(() => setEvidenceClock(Date.now()), 60000); return () => window.clearInterval(timer) }, [])
   // Hedge inputs and protection reviews are written by the Protection page.
   const [savedHedges] = useReviewCache<Record<string, AiHedgeContext>>('simonfire.ai.allocation.hedge-inputs.v1', {})
   const [savedProtectionReviews] = useReviewCache<Record<string, { context: string; value: ProtectionAiEvidence }>>('simonfire.ai.allocation.protection-review.v1', {})
@@ -74,7 +110,7 @@ export default function Allocation() {
       const value = p.shares * p.lastPrice
       const annualIncome = (symbolValues.get(key) ?? 0) > 0 ? (income.get(key) ?? 0) * value / symbolValues.get(key)! : 0
       const existing = m[bucketOf(p)].find((row) => normTicker(row.symbol) === key)
-      if (existing) { existing.value += value; existing.annualIncome += annualIncome }
+      if (existing) { existing.value += value; existing.annualIncome += annualIncome;if(bucketClassification(p).confidence==='low')existing.classificationConfidence='low' }
       else m[bucketOf(p)].push({ symbol: p.symbol, name: p.name, price: p.lastPrice, value, annualIncome, trendScore: trendScores.get(key)?.score, trendSignal: trendScores.get(key)?.signal,trendEligible:trendScores.get(key)?.eligible,trendConfidence:trendScores.get(key)?.confidence,classificationConfidence:bucketClassification(p).confidence,riskFlags:trendScores.get(key)?.riskFlags })
     }
     for (const b of BUCKETS) m[b].sort((a, z) => a.symbol.localeCompare(z.symbol))
@@ -110,60 +146,74 @@ export default function Allocation() {
   const targetBlended = BUCKETS.reduce((s, b) => s + ((target[b] ?? 0) / 100) * buckets[b].yield, 0)
 
   // ---- Rebalance calculator ----
-  const [savedInputs, setSavedInputs, inputSaveError] = useReviewCache<Record<string, { contribution: number; mode: 'contribution' | 'rebalance'; wholeShares: boolean; account: string; maxPositionPct?:number;applyPriorityScores?:boolean;trendWeightByBucket?:Partial<Record<Bucket,number>> }>>('simonfire.allocation.inputs.v1', {})
-  const savedInput = savedInputs[cacheScope]
-  const maxPositionPct=savedInput?.maxPositionPct??20
-  const setMaxPositionPct=(maxPositionPct:number)=>patchInput({maxPositionPct})
-  const applyPriorityScores=savedInput?.applyPriorityScores!==false
-  const trendWeightByBucket=savedInput?.trendWeightByBucket??EMPTY_TREND_WEIGHTS
-  const requestedContribution = savedInput?.contribution ?? 2000
-  const planMode = savedInput?.mode ?? 'contribution'
-  const wholeShares = savedInput?.wholeShares ?? true
-  const patchInput = (patch: Partial<NonNullable<typeof savedInput>>) => setSavedInputs((previous) => ({ ...previous, [cacheScope]: { ...(previous[cacheScope] ?? { contribution: 2000, mode: 'contribution', wholeShares: true, account: scope !== 'all' ? scope : data.accounts[0]?.id ?? '' }), ...patch } }))
-  const setContribution = (contribution: number) => patchInput({ contribution })
-  const setPlanMode = (mode: 'contribution' | 'rebalance') => patchInput({ mode })
-  const setWholeShares = (wholeShares: boolean) => patchInput({ wholeShares })
-  const sizing = data.incomePlan?.allocationSizing ?? 'priority'
-  const setSizing = (allocationSizing: AllocationSizing) => setIncomePlan({ ...DEFAULT_INCOME_PLAN, ...data.incomePlan, allocationSizing })
-  const chosenOrderAccount = savedInput?.account ?? (scope !== 'all' ? scope : data.accounts[0]?.id ?? '')
-  const setOrderAccount = (account: string) => patchInput({ account })
-  const eligibleOrderAccounts = data.accounts.filter((account) => scope === 'all' || account.id === scope)
-  const orderAccount = scope !== 'all' ? scope : eligibleOrderAccounts.some((account) => account.id === chosenOrderAccount) ? chosenOrderAccount : eligibleOrderAccounts[0]?.id ?? ''
-  const selectedOrderAccount = data.accounts.find((account) => account.id === orderAccount)
-  const capacities = useMemo(() => data.accounts.filter((account) => scope === 'all' || account.id === scope).map((account) => {
-    const positionValue = data.positions
+  const capacities = useMemo(() => modeledAccounts.filter((account) => scope === 'all' || account.id === scope).map((account) => {
+    const positionValue = modeledAllPositions
       .filter((position) => position.accountId === account.id)
       .reduce((sum, position) => sum + position.shares * position.lastPrice, 0)
     return { account, capacity: marginCapacity(account, positionValue)! }
-  }), [data.accounts, data.positions, scope])
+  }), [modeledAccounts, modeledAllPositions, scope])
   const expenseReserveEnabled = data.incomePlan?.allocationExpenseReserve !== false
-  const expenseBudget = useMemo(() => contributionBudget(selectedOrderAccount,
-    data.positions.filter((row) => row.accountId === orderAccount).reduce((sum, row) => sum + row.shares * row.lastPrice, 0),
-    data.transactions, brokerageDate(), data.spendingExclusions, internalIds), [selectedOrderAccount, orderAccount, data.positions, data.transactions, data.spendingExclusions, internalIds])
+  const expenseBudget = contributionBudget(modeledOrderAccount,
+    modeledAllPositions.filter((row) => row.accountId === orderAccount).reduce((sum, row) => sum + row.shares * row.lastPrice, 0),
+    data.transactions, brokerageDate(), data.spendingExclusions, internalIds)
   const capacity = expenseReserveEnabled ? expenseBudget.reserved : expenseBudget.current
   const contribution = allocationUsableBudget(requestedContribution,capacity?.maxOrderSpend??null)
   const spending = expenseBudget.spending
 
-  const plan = useMemo(() => allocationBucketBudgets(
+  const plan = allocationBucketBudgets(
     Object.fromEntries(BUCKETS.map(b=>[b,buckets[b].value])) as Record<Bucket,number>,
     target,contribution,planMode,
-  ),[buckets,target,contribution,planMode])
+  )
 
-  // Flatten the plan into a reviewable BUY order queue (one row per ticker).
+  const scoringSnapshots=Object.fromEntries(Object.entries(data.insights?.bySymbol??{}).map(([symbol,snapshot])=>[normTicker(symbol),snapshot]))
+  for(const c of currentCandidates)if(c.snapshot&&candidateHolding(c,orderAccount,[],evidenceClock))scoringSnapshots[normTicker(c.symbol)]=c.snapshot
+
+  const researchInsights=currentCandidates.map(c=>holdingInsight(researchPosition(c),c.snapshot,{generatedAt:c.fetchedAt,now:evidenceClock})).filter((r):r is HoldingInsight=>r!=null)
+  const allocationInsights=[...insights.filter(r=>!researchInsights.some(c=>normTicker(c.symbol)===normTicker(r.symbol))),...researchInsights]
+  const effectiveMaxPct=workspace.active?.focusCount?Math.min(maxPositionPct,workspace.active.maxWeightPct):maxPositionPct
+  const destinationTickersByBucket=(()=>{
+    const result=Object.fromEntries(BUCKETS.map(bucket=>[bucket,tickersByBucket[bucket].map(row=>{
+      const source=positions.find(p=>!p.isOption&&bucketOf(p)===bucket&&normTicker(p.symbol)===normTicker(row.symbol))
+      const research=currentCandidates.find(c=>c.bucket===bucket&&normTicker(c.symbol)===normTicker(row.symbol))
+      const refreshed=research?candidateHolding(research,orderAccount,[],evidenceClock):null
+      return {...row,...(refreshed?{price:refreshed.price,trendScore:refreshed.trendScore,trendSignal:refreshed.trendSignal,trendEligible:refreshed.trendEligible,trendConfidence:refreshed.trendConfidence,riskFlags:refreshed.riskFlags}:{}),allocationAllowed:!!source&&allocationDestinationEligible(source,bucket,orderAccount,positions,data.bucketOverrides)}
+    })])) as Record<Bucket,AllocationHolding[]>
+    for(const c of currentCandidates){
+      const row=candidateHolding(c,orderAccount,positions,evidenceClock)
+      if(row)result[c.bucket].push({...row,allocationAllowed:allocationDestinationEligible(researchPosition(c),c.bucket,orderAccount,positions,data.bucketOverrides)})
+    }
+    return result
+  })()
+  const orderTickersByBucket=rankAllocationHoldings(destinationTickersByBucket,plan,effectiveMaxPct,{}, {weightsByBucket:workspace.weights,evidence:workspace.evidence,snapshots:scoringSnapshots,accountId:orderAccount,now:evidenceClock,smaWindow:workspace.smaWindow,returnWindow:workspace.returnWindow})
+  const filterSymbols=(()=>{
+    const rows=BUCKETS.flatMap(b=>orderTickersByBucket[b])
+    const candidates=workspace.active?.focusCount?allocationFocusCandidates(orderTickersByBucket,plan,wholeShares):rows
+    return filterAllocationUniverse(candidates,workspace.active).map(r=>normTicker(r.symbol))
+  })()
+  // Extend AI context with real zero-exposure research candidates; never invent
+  // shares to make them look held. The key includes every calculator input.
   const savedProtectionReview = savedProtectionReviews[cacheScope]
   const protectionReview = savedProtectionReview?.context === protectionContextKey(scope, positions, data.accounts) ? savedProtectionReview.value : null
-  const aiEvidence = useMemo(() => ({...buildAllocationEvidence(positions, data.insights, target, contribution, brokerageDate(), data.source ?? 'sample', aiHedge, { marginDebt: data.accounts.filter((a) => scope === 'all' || a.id === scope).reduce((sum, a) => sum + a.marginBalance, 0), netEquity: portfolioSummary(positions, data.accounts, scope, transactions).net }, evidenceClock), ...(protectionReview ? {protectionReview} : {})}), [protectionReview, positions, data.insights, target, contribution, data.source, aiHedge, scope, data.accounts, transactions, evidenceClock])
-  const aiPlanKey = JSON.stringify({ scope, positions, insightDate: data.insights?.generatedAt, target, contribution, sizing, maxPositionPct, applyPriorityScores, trendWeightByBucket, planMode, wholeShares, orderAccount, expenseReserveEnabled, evidence: aiEvidence })
+  const aiEvidence = (() => {
+    const base=buildAllocationEvidence(modeledPositions,data.insights,target,contribution,brokerageDate(),data.source??'sample',aiHedge,{marginDebt:data.accounts.filter(a=>scope==='all'||a.id===scope).reduce((s,a)=>s+a.marginBalance,0),netEquity:portfolioSummary(modeledPositions,modeledAccounts,scope,transactions).net},evidenceClock)
+    for(const c of currentCandidates){
+      if(base.candidates.some(r=>normTicker(r.symbol)===normTicker(c.symbol)))continue
+      const row=orderTickersByBucket[c.bucket].find(r=>normTicker(r.symbol)===normTicker(c.symbol))
+      if(!row)continue
+      base.candidates.push(researchAiCandidate(c,row,(target[c.bucket]??0)/100-buckets[c.bucket].weight,brokerageDate()))
+    }
+    base.candidates=base.candidates.map(c=>({...c,eligible:c.eligible&&filterSymbols.includes(normTicker(c.symbol))})).slice(0,100)
+    return {...base,...(protectionReview?{protectionReview}:{})}
+  })()
+  const aiPlanKey = JSON.stringify({ scope, positions, insightDate: data.insights?.generatedAt, target, contribution, sizing, maxPositionPct, applyPriorityScores, workspace, planMode, wholeShares, orderAccount, expenseReserveEnabled, evidence: aiEvidence })
   const shortlistCurrent = allocationShortlistIsCurrent(aiShortlist, aiPlanKey, evidenceClock)
-  const destinationTickersByBucket=useMemo(()=>Object.fromEntries(BUCKETS.map(bucket=>[bucket,tickersByBucket[bucket].map(row=>{const source=positions.find(p=>normTicker(p.symbol)===normTicker(row.symbol));return {...row,allocationAllowed:!!source&&allocationDestinationEligible(source,bucket,orderAccount,positions,data.bucketOverrides)}})])) as Record<Bucket,AllocationHolding[]>,[tickersByBucket,positions,orderAccount,data.bucketOverrides])
-  const orderTickersByBucket=useMemo(()=>rankAllocationHoldings(destinationTickersByBucket,plan,maxPositionPct,trendWeightByBucket),[destinationTickersByBucket,plan,maxPositionPct,trendWeightByBucket])
-  const orderQueue=useMemo(()=>allocationOrders(plan,orderTickersByBucket,wholeShares,sizing,{maxHoldingWeightPct:maxPositionPct,applyPriorityScores,allowedSymbols:shortlistCurrent?aiShortlist!.symbols:undefined}),[plan,orderTickersByBucket,wholeShares,sizing,maxPositionPct,applyPriorityScores,shortlistCurrent,aiShortlist])
-  const projection = useMemo(() => allocationProjection(tickersByBucket, orderQueue), [tickersByBucket, orderQueue])
-  const sellPlan = useMemo(() => {
+  const orderQueue=allocationOrders(plan,orderTickersByBucket,wholeShares,sizing,{maxHoldingWeightPct:effectiveMaxPct,applyPriorityScores,allowedSymbols:shortlistCurrent?filterSymbols.filter(s=>aiShortlist!.symbols.some(a=>normTicker(a)===s)):filterSymbols})
+  const projection = allocationProjection(tickersByBucket, orderQueue)
+  const sellPlan = (() => {
     if (planMode !== 'rebalance' || !balanced) return []
     const postValue = total + contribution
     return BUCKETS.map((bucket) => ({ bucket, amount: Math.max(0, buckets[bucket].value - postValue * ((target[bucket] ?? 0) / 100)) })).filter((row) => row.amount > .5)
-  }, [planMode, balanced, total, contribution, buckets, target])
+  })()
 
   const driftRows = BUCKETS.map((b) => ({ bucket: b, current: buckets[b].weight * 100, target: target[b] ?? 0, drift: buckets[b].weight * 100 - (target[b] ?? 0) }))
   const largestDrift = [...driftRows].sort((a, b) => Math.abs(b.drift) - Math.abs(a.drift))[0]
@@ -192,12 +242,13 @@ export default function Allocation() {
         }
       />
 
-      <div className="mb-4 flex flex-wrap items-center gap-3 text-xs text-muted"><label className="flex min-w-0 items-center gap-2">Portfolio<select aria-label="Allocation account" value={scope} onChange={e=>setScope(e.target.value)} className="min-w-0 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm"><option value="all">All accounts</option>{data.accounts.map(account=><option key={account.id} value={account.id}>{account.name}</option>)}</select></label><span className="min-w-0 flex-1 text-faint">Current long holdings at market value · cash, shorts and options excluded</span></div>
+      <div className="mb-4 flex flex-wrap items-center gap-3 text-xs text-muted"><label className="flex min-w-0 items-center gap-2">Portfolio<select aria-label="Allocation account" value={scope} onChange={e=>setScope(e.target.value)} className="min-w-0 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm"><option value="all">All accounts</option>{data.accounts.map(account=><option key={account.id} value={account.id}>{account.name}</option>)}</select></label><span className="min-w-0 flex-1 text-faint">Modeled allocation: research quotes revalue holdings and reported equity across accounts; broker cash, debt, buying power and SMA stay unchanged · cash, shorts and options excluded</span></div>
 
       <div className="mb-5 flex overflow-x-auto rounded-xl border border-border bg-surface/70 p-1">
         {tabs.map(([key, Icon, label], i) => <button key={key} onClick={() => setTab(key)} className={clsx('flex min-w-max flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition-colors', tab === key ? 'bg-[#c7a96b]/15 text-[#e1c887]' : 'text-muted hover:bg-white/[0.03] hover:text-ink')}>{key!=='holdings'&&<span className="text-xs text-faint">{i + 1}</span>}<Icon size={15} />{label}{key === 'orders' && orderQueue.length > 0 && <span className="num rounded-md bg-white/[.06] px-1.5 text-xs">{orderQueue.length}</span>}</button>)}
       </div>
 
+      <AllocationSaveStatus/>
       {(shortlistSaveError || inputSaveError) && <p role="alert" className="mb-4 text-xs text-neg">This browser could not save allocation settings. Keep the page open and check browser storage.</p>}
 
       {tab === 'targets' && <>
@@ -234,7 +285,7 @@ export default function Allocation() {
       </div>
       </>}
 
-      {tab==='holdings'&&<><AllocationHoldings positions={positions} accounts={data.accounts} onSetBucket={setPositionBucket}/><details className="card mt-4 p-0" onToggle={e=>setTrendEvidenceOpen(e.currentTarget.open)}><summary className="cursor-pointer p-4 text-sm font-semibold">Trend signals & evidence</summary>{trendEvidenceOpen&&<div className="border-t border-border-soft p-4"><RebalanceInsights insights={insights} accName={id=>data.accounts.find(a=>a.id===id)?.name??id} hasData={!!data.insights}/></div>}</details></>}
+      {tab==='holdings'&&<><AllocationHoldings transactions={transactions} evidence={workspace.evidence} cacheScope={cacheScope} positions={positions} accounts={data.accounts} onSetBucket={setPositionBucket}/><details className="card mt-4 p-0" onToggle={e=>setTrendEvidenceOpen(e.currentTarget.open)}><summary className="cursor-pointer p-4 text-sm font-semibold">Trend signals & evidence</summary>{trendEvidenceOpen&&<div className="border-t border-border-soft p-4"><RebalanceInsights insights={insights} accName={id=>data.accounts.find(a=>a.id===id)?.name??id} hasData={!!data.insights}/></div>}</details></>}
 
       {tab === 'plan' && <>
       {!balanced && <div className="mb-4 rounded-xl border border-[#5a3a16] bg-[#38240f]/70 p-3 text-sm text-[#e7c88f]">Targets add up to {targetTotal.toFixed(1)}%. <button className="font-semibold underline" onClick={() => setTab('targets')}>Fix targets</button> to see a plan.</div>}
@@ -295,7 +346,7 @@ export default function Allocation() {
               <CircleAlert size={16} className="mt-0.5 shrink-0 text-[#f0a94a]" />
               <div>
                 <div className="text-sm font-semibold">50% Equity Planning Floor by Account</div>
-                <div className="mt-0.5 text-xs text-faint">This app limit uses current debt, SMA, and buying power. It is not Schwab’s maintenance requirement, which varies by holding. Upcoming bills and interest are not reserved by this limit.</div>
+                <div className="mt-0.5 text-xs text-faint">This modeled limit adjusts reported equity by researched holding-price changes and keeps broker debt, SMA and buying power caps. It is not Schwab’s maintenance requirement, which varies by holding. Upcoming bills and interest are not reserved by this limit.</div>
               </div>
             </div>
             <div className="overflow-x-auto">
@@ -367,7 +418,11 @@ export default function Allocation() {
       </div>
 
         <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">Maximum value per ticker after buys<input aria-label="Maximum position weight percent" type="number" min={1} max={100} value={maxPositionPct} onChange={e=>{const value=Number(e.target.value);if(Number.isFinite(value))setMaxPositionPct(Math.min(100,Math.max(1,value)))}} className="w-20 rounded-lg border border-border bg-surface-2 p-2 text-ink"/>% · Existing positions above this limit receive no added dollars.</label>
-      <RebalancePriorities holdings={orderTickersByBucket} orders={orderQueue} insights={insights} sizing={sizing} applyScores={applyPriorityScores} onApplyScores={apply=>{patchInput({applyPriorityScores:apply});setSizing('priority')}} weights={trendWeightByBucket} onWeight={(bucket,value)=>patchInput({trendWeightByBucket:{...trendWeightByBucket,[bucket]:value}})}/>
+      <AllocationResearch key={`research:${cacheScope}:${orderAccount}`} accountId={orderAccount} accountName={selectedOrderAccount?.name??'the selected account'} candidates={workspace.candidates} existingSymbols={positions.map(p=>normTicker(p.symbol))} onSave={candidate=>patchWorkspace({candidates:[...workspace.candidates.filter(c=>c.accountId!==candidate.accountId||normTicker(c.symbol)!==normTicker(candidate.symbol)),candidate]})} onRemove={symbol=>patchWorkspace({candidates:workspace.candidates.filter(c=>c.accountId!==orderAccount||normTicker(c.symbol)!==normTicker(symbol))})}/>
+      <AllocationFilters key={`filters:${cacheScope}`} groups={workspace.groups} active={workspace.active} onSave={group=>patchWorkspace({groups:[...workspace.groups.filter(g=>g.name!==group.name),group],active:group})} onApply={active=>patchWorkspace({active})} onDelete={name=>patchWorkspace({groups:workspace.groups.filter(g=>g.name!==name)})}/>
+      <RebalancePriorities holdings={orderTickersByBucket} orders={orderQueue} insights={allocationInsights} sizing={sizing} applyScores={applyPriorityScores} onApplyScores={apply=>{patchInput({applyPriorityScores:apply});setSizing('priority')}} weights={workspace.weights} onWeight={(bucket,value)=>patchWorkspace({weights:{...workspace.weights,[bucket]:value}})} average={workspace.smaWindow} onAverage={smaWindow=>patchWorkspace({smaWindow})} returnWindow={workspace.returnWindow} onReturnWindow={returnWindow=>patchWorkspace({returnWindow})}/>
+      <AllocationEvidenceEditor key={`evidence:${cacheScope}:${orderAccount}`} records={workspace.evidence} accountId={orderAccount} onSave={rows=>patchWorkspace({evidence:mergeAllocationEvidence(workspace.evidence,rows)})} onRemove={key=>patchWorkspace({evidence:workspace.evidence.filter(r=>evidenceKey(r)!==key)})}/>
+
       <AiAllocationReview cacheScope={cacheScope} evidence={aiEvidence} planKey={aiPlanKey} shortlistActive={shortlistCurrent} onClearShortlist={() => setAiShortlist(null)} onUseShortlist={(symbols, expectedKey, expiresAt) => { if (expectedKey !== aiPlanKey || expiresAt <= Date.now()) return; setAiShortlist({ symbols, key: aiPlanKey, expiresAt }) }}/>
       {aiShortlist && !shortlistCurrent && <p className="mb-4 text-xs text-muted">The earlier AI shortlist was cleared because the plan changed.</p>}
 
@@ -376,7 +431,7 @@ export default function Allocation() {
           {BUCKETS.map((b) => {
             const add = plan[b]
             const holdings = orderTickersByBucket[b]
-            const holdingTarget = holdings.length ? Math.min((buckets[b].value + add) / holdings.length,(total+contribution)*maxPositionPct/100) : 0
+            const holdingTarget = holdings.length ? Math.min((buckets[b].value + add) / holdings.length,(total+contribution)*effectiveMaxPct/100) : 0
             const tickers = sizing === 'priority' ? [...holdings].sort((a, z) => Number(a.value >= holdingTarget) - Number(z.value >= holdingTarget) || compareAllocationPriority(a, z)) : holdings
             const nowW = buckets[b].weight * 100
             const tgtW = target[b] ?? 0
@@ -391,7 +446,7 @@ export default function Allocation() {
                   <span className="font-semibold">{b}</span>
                   <span className="text-xs text-faint">{pct(nowW)} → {pct(projection.valueAfter?(buckets[b].value+projection.byBucket[b].spend)/projection.valueAfter*100:0)} after buys · target {pct(tgtW)}</span>
                   <span className={clsx('num ml-auto text-sm font-semibold', add > 0.5 ? 'text-pos' : 'text-faint')}>
-                    {add > 0.5 ? `+${usd(add)}` : 'On target'}
+                    {add > 0.5 ? `+${usd(add)}` : 'No new buys'}
                   </span>
                   {sizing === 'priority' && add > 0.5 && <span className="text-xs text-faint">{usd(bucketOrders.reduce((sum, row) => sum + row.spend, 0))} assigned</span>}
                 </div>

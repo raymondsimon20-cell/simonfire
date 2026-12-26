@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.margin.test.json","compilerOptions":{"outDir":"/tmp/simonfire-allocation-research-tests"},"include":["test-allocation-research.ts","test-allocation-research-api.ts","test-holding-reference.ts","../netlify/functions/allocation-research.ts"]}

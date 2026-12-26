@@ -24,6 +24,7 @@
 // dollar figure credits them while the percentage deliberately does not.
 
 import type { Transaction, TwrPoint, TwrSeries, TxnType } from './types'
+import { fundingTransfers, isFundingJournal, isKnownBankFunding, transferFee, unresolvedFunding } from './funding-review'
 
 export type { TwrPoint, TwrSeries }
 
@@ -54,13 +55,17 @@ function isOptionSymbol(sym?: string) {
 // Option-trade cash is also neutralised here: the value series excludes option
 // market value (no historical option prices), so option premium would otherwise
 // fabricate return — treating it as an external flow cancels it cleanly.
-export function flowsByDate(txns: Transaction[]): Map<string, number> {
+export function flowsByDate(txns: Transaction[], internalIds: ReadonlySet<string> = fundingTransfers(txns).ids): Map<string, number> {
   const m = new Map<string, number>()
   for (const t of txns) {
+    if (!Number.isFinite(t.amount) || isFundingJournal(t) || unresolvedFunding(t, internalIds)) continue
     const isOptionTrade =
       (t.type === 'Buy' || t.type === 'Sell') && isOptionSymbol(t.symbol)
-    if (!EXTERNAL_FLOW_TYPES.has(t.type) && !isOptionTrade) continue
-    m.set(t.date, (m.get(t.date) ?? 0) + t.amount)
+    const transfer = t.type === 'Transfer' && (internalIds.has(t.id) || t.fundingReview?.kind === 'external' || isKnownBankFunding(t))
+    if (!EXTERNAL_FLOW_TYPES.has(t.type) && !isOptionTrade && !transfer) continue
+    // Keep principal on each leg's actual date: a combined value series can
+    // temporarily lose cash in transit. Only the verified fee stays in return.
+    m.set(t.date, (m.get(t.date) ?? 0) + t.amount + transferFee(t, internalIds))
   }
   return m
 }
@@ -154,10 +159,11 @@ export function twrForScope(
   txns: Transaction[],
   fromDate = '',
 ): TwrResult {
+  const internalIds = fundingTransfers(txns).ids
   const scoped = scope === 'all' ? txns : txns.filter((t) => t.accountId === scope)
   const series = sliceFrom(seriesForScope(twr, scope), fromDate)
   if (series.length < 2) return EMPTY
-  return computeTwr(series, flowsByDate(scoped))
+  return computeTwr(series, flowsByDate(scoped, internalIds))
 }
 
 // ---------- Sample-data value series ----------

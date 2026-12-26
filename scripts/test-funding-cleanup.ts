@@ -68,7 +68,7 @@ assert.equal(loanFlows.withdrawals,-400)
 assert.equal(loanFlows.reviewRequired,false)
 
 // Transfer matching: a move between your accounts is suggested, and once
-// matched it leaves spending; money that leaves Schwab still counts once.
+// matched it leaves funding totals; outside withdrawals remain funding, not spending.
 {
   const base = { units: 0, tags: [] as string[] }
   const out = { ...base, id: 'xfer-out', accountId: 'a', date: '2026-07-01', type: 'Withdrawal' as const, amount: -2000, description: 'TRANSFER TO JOINT' }
@@ -84,9 +84,10 @@ assert.equal(loanFlows.reviewRequired,false)
   const ids = pairsOf(paired).ids
   assert.deepEqual([...ids].sort(), ['xfer-in', 'xfer-out'])
   assert.equal(transferSuggestions(paired).length, 0)
-  assert.equal(averagePortfolioSpending([...paired, { ...base, id: 'start', accountId: 'a', date: '2026-06-01', type: 'Other' as const, amount: 1, description: '' }], '2026-09-12', [], ids)!.livingSpending, 2000, 'only the outside withdrawal counts')
+  assert.equal(averagePortfolioSpending([...paired, { ...base, id: 'start', accountId: 'a', date: '2026-06-01', type: 'Other' as const, amount: 1, description: '' }], '2026-09-12', [], ids)!.livingSpending, 0, 'outside funding withdrawals are not spending')
   const cf = cashFlow(paired, '2026-07-01', '2026-07-31', ids)
-  assert.equal(cf.totalExpenses, 2000)
+  assert.equal(cf.totalExpenses, 0,'funding withdrawals are separate from actual expenses')
+  assert.equal(cf.cashWithdrawals,2000)
   assert.equal(cf.contributions, 0)
 }
 console.log('transfer matching tests passed')

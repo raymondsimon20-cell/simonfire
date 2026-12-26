@@ -1,3 +1,7 @@
+import {prepareAllocationHydration,mergeAllocationRecordsForClient} from './allocation-sync'
+import {mergeAllocationRecords,migrateAllocationCaches,restoreAllocationRecords,validateAllocationWorkspace,stampAllocationWorkspace,stampHoldingElection,allocationElectionKey} from './allocation-persistence'
+import {EMPTY_ALLOCATION_WORKSPACE,type AllocationWorkspace} from './allocation-workspace'
+import type {HoldingElection} from './holding-reference'
 import { refreshSamplePrices } from './sample-refresh'
 import { saveBankFundingBatch, type BankFundingCandidate } from './funding-cleanup'
 import { applyStatementCostBasis, restoreStatementBasis } from './statement-holdings'
@@ -17,7 +21,7 @@ import type { Account, AppData, HedgeRoll, HistoricalBalance, StatementTransacti
 import { buildSeed } from './seed'
 import { DEFAULT_KEEP } from './plan'
 import { classifySchwabTransaction, normalizeTransactionPattern, transactionPatternMatches, isPayrollDeposit } from './transaction-classification'
-import { loadBalanceHistory, loadSharedPreferences, saveBackup, saveSharedPreferences, type SharedPreferences } from './api'
+import { loadBalanceHistory, loadSharedPreferencesResult, saveBackup, saveSharedPreferencesResult, type SharedPreferences } from './api'
 import { dividendDescriptionKey, hasDividendIdentity, resolveDividendSymbols } from './dividend-symbol'
 import { applyRealizedPlOverrides, populateRealizedProfitLoss, realizedPlOverrideKey } from './realized-pl'
 import { summarizeSync } from './sync-summary'
@@ -27,7 +31,7 @@ import { mergeStatementTransactions, reconcileStatementTransactions } from './st
 import { createBalanceSnapshot, hydrateSnapshotFlows, mergeSnapshotMonths, snapshotMonth } from './balance-snapshots'
 import { transactionOverrideKeys, applyTransactionOverrides, mergeTransactionOverrides, migrateTransactionOverrides, recordTransactionOverride } from './transaction-overrides'
 import { applyPositionBuckets } from './position-buckets'
-import { fundingTransfers, saveFundingReview } from './funding-review'
+import { fundingTransfers, saveFundingReview, saveFundingGroup } from './funding-review'
 import { mergeLiveAccounts } from './live-accounts'
 
 const soldKey = (accountId: string, symbol: string) => `${accountId}|${symbol}`
@@ -105,7 +109,10 @@ export const DEFAULT_INCOME_PLAN: IncomePlan = { annualW2Target: 0, monthlySpend
 export const DEFAULT_FRESHNESS = { positions: 7, transactions: 14, realizedPl: 30 }
 
 // ---- Persistence (swap this module for a Supabase-backed one later) ----
+let allocationLoadWarnings:string[]=[]
+function allocationStorage(){try{return window.localStorage}catch{return null}}
 function load(): AppData {
+  allocationLoadWarnings=[]
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (raw) {
@@ -134,6 +141,7 @@ function load(): AppData {
         resolveDividendSymbols(parsed.positions, parsed.transactions, parsed.symbolRules)
         populateRealizedProfitLoss(parsed.positions, parsed.transactions)
         applyRealizedPlOverrides(parsed.transactions, parsed.realizedPlOverrides)
+        Object.assign(parsed,migrateAllocationCaches(parsed,allocationStorage(),Date.now(),allocationLoadWarnings))
         return parsed
       }
     }
@@ -141,6 +149,7 @@ function load(): AppData {
     /* ignore */
   }
   const seed = buildSeed()
+  Object.assign(seed,migrateAllocationCaches(seed,allocationStorage(),Date.now(),allocationLoadWarnings))
   applyRulesTo(seed)
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(seed))
@@ -154,13 +163,12 @@ function load(): AppData {
 // written does not need to be serialized again.
 let lastSaved: AppData | null = null
 function save(data: AppData) {
-  if (data === lastSaved) return
+  if (data === lastSaved) return true
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data))
     lastSaved = data
-  } catch {
-    /* ignore */
-  }
+    return true
+  } catch { return false }
 }
 
 function sharedPreferences(data: AppData): SharedPreferences {
@@ -183,10 +191,13 @@ function sharedPreferences(data: AppData): SharedPreferences {
     historicalBalances: data.historicalBalances ?? [],
     transactionOverrides: data.transactionOverrides ?? {},
     accountOpenMonths: data.accountOpenMonths ?? {},
+    allocationWorkspaces: data.allocationWorkspaces ?? {},
+    holdingReferenceElections: data.holdingReferenceElections ?? {},
   }
 }
 
 function applySharedPreferences(data: AppData, preferences: SharedPreferences) {
+  Object.assign(data,mergeAllocationRecords(preferences,data))
   data.transactionOverrides = mergeTransactionOverrides(data.transactionOverrides, preferences.transactionOverrides)
   data.bucketOverrides = preferences.bucketOverrides ?? {}
   data.tagRules = preferences.tagRules ?? []
@@ -228,7 +239,14 @@ function applySharedPreferences(data: AppData, preferences: SharedPreferences) {
 const uid = () => 'x' + Math.random().toString(36).slice(2, 10)
 export type GlobalDateRange = '30' | '90' | '365' | 'all'
 
+export interface SettingsPersistence {
+  local:'saved'|'error';shared:'loading'|'saving'|'saved'|'error';message?:string;lastSyncedAt?:string;warnings:string[]
+}
 interface StoreCtx {
+  settingsPersistence:SettingsPersistence
+  retrySettingsSync:()=>void
+  setAllocationWorkspace:(scope:string,changes:Partial<AllocationWorkspace>)=>void
+  setHoldingReferenceElection:(source:string,value:HoldingElection)=>void
   data: AppData
   scope: string // account id or 'all'
   setScope: (id: string) => void
@@ -238,7 +256,8 @@ interface StoreCtx {
   setTransactionsReviewed: (ids: string[], reviewed: boolean) => void
   updateTransaction: (id: string, patch: Partial<Transaction>) => void
   confirmBankFunding: (candidates: BankFundingCandidate[]) => void
-  reviewFunding: (id: string, kind: 'auto' | 'external' | 'internal', partnerId?: string) => void
+  reviewFunding: (id: string, kind: 'auto' | 'external' | 'internal' | 'bookkeeping', partnerId?: string, purpose?:'funding'|'spending') => void
+  reviewFundingGroup:(ids:string[],fee:number)=>void
   assignTransactionSymbol: (id: string, symbol: string) => void
   enrichDividendSymbols: (matches: { transactionId: string; symbol: string }[]) => void
   applyRealizedPlMatches: (matches: { transactionId: string; pl: number }[], fileName?: string) => void
@@ -308,7 +327,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('simonfire.scope', id)
   }, [])
   const [dateRange, setDateRangeState] = useState<GlobalDateRange>(() => (localStorage.getItem('simonfire.date-range') as GlobalDateRange) || '365')
+  const sharedBaseline=useRef<SharedPreferences>(sharedPreferences(data))
   const [sharedReady, setSharedReady] = useState(false)
+  const [localSaveError,setLocalSaveError]=useState(false)
+  const [sharedState,setSharedState]=useState<Omit<SettingsPersistence,'local'|'warnings'>>({shared:'loading'})
+  const [settingsWarnings]=useState(()=>[...new Set(allocationLoadWarnings)])
+  const [syncAttempt,setSyncAttempt]=useState(0)
+  const saveAndReport=useCallback((next:AppData)=>{const saved=save(next);setLocalSaveError(!saved);return saved},[])
+  const retrySettingsSync=useCallback(()=>{saveAndReport(data);setSharedReady(false);setSharedState({shared:'loading'});setSyncAttempt(n=>n+1)},[saveAndReport,data])
+  const settingsPersistence=useMemo<SettingsPersistence>(()=>({...sharedState,local:localSaveError?'error':'saved',warnings:settingsWarnings}),[sharedState,localSaveError,settingsWarnings])
   const undoRef = useRef<AppData | null>(null)
   const [undoLabel, setUndoLabel] = useState('')
   const setDateRange = useCallback((range: GlobalDateRange) => {
@@ -317,8 +344,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
-    save(data)
-  }, [data])
+    saveAndReport(data)
+  }, [data,saveAndReport])
 
   useEffect(() => {
     if (data.source === 'sample') return
@@ -352,33 +379,72 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // otherwise a new device could overwrite established preferences on startup.
   useEffect(() => {
     let cancelled = false
-    loadSharedPreferences().then((preferences) => {
-      if (cancelled) return
-      if (preferences) setData((previous) => {
-        const next = structuredClone(previous)
-        applySharedPreferences(next, preferences)
+    loadSharedPreferencesResult().then((result) => {
+      if(cancelled)return
+      if(!result.ok){setSharedState({shared:'error',message:result.error});return}
+      const baseline=sharedBaseline.current
+      if(result.preferences){const remote=result.preferences;setData(previous=>{
+        const hydration=prepareAllocationHydration(sharedPreferences(previous),remote,baseline)
+        if(!hydration.ok){setSharedReady(false);setSharedState({shared:'error',message:hydration.error});return previous}
+        const next=structuredClone(previous)
+        if(syncAttempt===0)applySharedPreferences(next,hydration.preferences)
+        else {
+          // Retry/online refresh must not replay remote financial authorities or
+          // replace unrelated local edits. Refresh only this planning contract.
+          next.allocationWorkspaces=hydration.preferences.allocationWorkspaces
+          next.holdingReferenceElections=hydration.preferences.holdingReferenceElections
+          next.targetAlloc=hydration.preferences.targetAlloc
+          next.bucketOverrides=hydration.preferences.bucketOverrides??{}
+          next.incomePlan={...DEFAULT_INCOME_PLAN,...next.incomePlan,...hydration.preferences.incomePlan}
+          applyPositionBuckets(next.positions,next.bucketOverrides)
+        }
+        sharedBaseline.current=remote
+        setSharedReady(true);setSharedState({shared:'saving'})
         return next
-      })
-      setSharedReady(true)
+      })}else{setSharedReady(true);setSharedState({shared:'saving'})}
     })
     return () => { cancelled = true }
-  }, [])
+  }, [syncAttempt])
+
+  useEffect(()=>{
+    const reconnect=()=>retrySettingsSync()
+    window.addEventListener('online',reconnect)
+    return()=>window.removeEventListener('online',reconnect)
+  },[retrySettingsSync])
 
   useEffect(() => {
     if (!sharedReady) return
-    const timeout = window.setTimeout(() => { void saveSharedPreferences(sharedPreferences(data)) }, 350)
-    return () => window.clearTimeout(timeout)
-  }, [data.bucketOverrides, data.tagRules, data.symbolRules, data.targetAlloc, data.keepList, data.soldSymbols, data.incomePlan, data.spendingExclusions, data.realizedPlOverrides, data.csvPositionAuthority, data.csvTransactionAuthority, data.importHistory, data.freshnessThresholds, data.savedTransactionViews, data.historicalBalances, data.statementTransactions, data.transactionOverrides, data.accountOpenMonths, sharedReady])
+    let cancelled=false
+    const timeout=window.setTimeout(()=>{
+      setSharedState(previous=>({...previous,shared:'saving',message:undefined}))
+      void saveSharedPreferencesResult(sharedPreferences(data)).then(result=>{
+        if(cancelled)return
+        if(!result.ok){setSharedState(previous=>({...previous,shared:'error',message:result.error}));return}
+        // The server may retain a newer edit from another device. Read its ACK
+        // back into AppData without overwriting any unrelated ledger state.
+        setData(previous=>{
+          const outcome=mergeAllocationRecordsForClient(result.preferences,previous)
+          if(!outcome.ok){setSharedState({shared:'error',message:outcome.error});return previous}
+          const merged=outcome.records
+          sharedBaseline.current=result.preferences??{}
+          setSharedState({shared:'saved',lastSyncedAt:new Date().toISOString()})
+          if(JSON.stringify(merged.allocationWorkspaces)===JSON.stringify(previous.allocationWorkspaces??{})&&JSON.stringify(merged.holdingReferenceElections)===JSON.stringify(previous.holdingReferenceElections??{}))return previous
+          return {...previous,...merged}
+        })
+      })
+    },350)
+    return()=>{cancelled=true;window.clearTimeout(timeout)}
+  }, [data.bucketOverrides, data.tagRules, data.symbolRules, data.targetAlloc, data.keepList, data.soldSymbols, data.incomePlan, data.spendingExclusions, data.realizedPlOverrides, data.csvPositionAuthority, data.csvTransactionAuthority, data.importHistory, data.freshnessThresholds, data.savedTransactionViews, data.historicalBalances, data.statementTransactions, data.transactionOverrides, data.accountOpenMonths,data.allocationWorkspaces,data.holdingReferenceElections,sharedReady,syncAttempt])
 
   const mutate = useCallback((fn: (d: AppData) => AppData, label?: string) => {
     setData((prev) => {
       if (label) { undoRef.current = prev; setUndoLabel(label) }
       const next = fn(structuredClone(prev))
       // Persist in the edit path so a quick reload cannot beat a later effect.
-      save(next)
+      saveAndReport(next)
       return next
     })
-  }, [])
+  }, [saveAndReport])
   // For changes that only replace top-level fields. Everything else keeps its
   // identity, so pages do not recalculate thousands of unchanged records.
   // fn must not edit nested objects in place.
@@ -386,10 +452,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setData((prev) => {
       if (label) { undoRef.current = prev; setUndoLabel(label) }
       const next = fn({ ...prev })
-      save(next)
+      saveAndReport(next)
       return next
     })
-  }, [])
+  }, [saveAndReport])
   const undoLast = useCallback(() => {
     if (!undoRef.current) return
     setData(undoRef.current)
@@ -469,13 +535,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return d
   }, reviewed ? 'Mark transactions reviewed' : 'Undo transaction review'), [patch])
 
-  const reviewFunding: StoreCtx['reviewFunding'] = useCallback((id, kind, partnerId) => mutate((d) => {
-    if (saveFundingReview(d, id, kind, partnerId)) {
+  const reviewFunding: StoreCtx['reviewFunding'] = useCallback((id, kind, partnerId,purpose) => mutate((d) => {
+    if (saveFundingReview(d, id, kind, partnerId,undefined,purpose)) {
       applyRulesTo(d)
       d.balanceSnapshots = hydrateSnapshotFlows(d.balanceSnapshots ?? [], d.accounts, d.transactions)
     }
     return d
   }, 'Funding review'), [mutate])
+  const reviewFundingGroup:StoreCtx['reviewFundingGroup']=useCallback((ids,fee)=>mutate(d=>{
+    if(saveFundingGroup(d,ids,fee))d.balanceSnapshots=hydrateSnapshotFlows(d.balanceSnapshots??[],d.accounts,d.transactions)
+    return d
+  },'Match account transfer'),[mutate])
 
   const confirmBankFunding: StoreCtx['confirmBankFunding'] = useCallback((candidates) => mutate(d => {
     if (saveBankFundingBatch(d, candidates)) {
@@ -832,13 +902,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     d.accountOpenMonths = next
     return d
   }), [patch])
+  const setAllocationWorkspace:StoreCtx['setAllocationWorkspace']=useCallback((scope,changes)=>{
+    validateAllocationWorkspace({...EMPTY_ALLOCATION_WORKSPACE,...data.allocationWorkspaces?.[scope]?.value,...changes},scope)
+    if(sharedReady)setSharedState(previous=>({...previous,shared:'saving',message:undefined}))
+    patch(d=>{const previous=d.allocationWorkspaces?.[scope];const value={...(previous?.value??EMPTY_ALLOCATION_WORKSPACE),...changes};d.allocationWorkspaces={...d.allocationWorkspaces,[scope]:stampAllocationWorkspace(scope,value,previous)};return d})
+  },[patch,data.allocationWorkspaces,sharedReady])
+  const setHoldingReferenceElection:StoreCtx['setHoldingReferenceElection']=useCallback((source,value)=>{
+    const key=allocationElectionKey(source,value.accountId,value.symbol)
+    stampHoldingElection(source,value)
+    if(sharedReady)setSharedState(previous=>({...previous,shared:'saving',message:undefined}))
+    patch(d=>{d.holdingReferenceElections={...d.holdingReferenceElections,[key]:stampHoldingElection(source,value,d.holdingReferenceElections?.[key])};return d})
+  },[patch,sharedReady])
+
   const setSavedTransactionViews: StoreCtx['setSavedTransactionViews'] = useCallback((value) => patch((d) => { d.savedTransactionViews = value; return d }), [patch])
 
   const restoreBackup: StoreCtx['restoreBackup'] = useCallback((backup) => {
     if (!backup || backup.version !== 1 || !Array.isArray(backup.accounts) || !Array.isArray(backup.positions) || !Array.isArray(backup.transactions)) throw new Error('Invalid SimonFIRE backup')
-    setData(structuredClone(backup))
+    const restored={...structuredClone(backup),...restoreAllocationRecords(backup,data)}
+    saveAndReport(restored)
+    setData(restored)
     setScope('all')
-  }, [setScope])
+  }, [setScope,saveAndReport,data])
 
   const setKeepList: StoreCtx['setKeepList'] = useCallback(
     (list) => patch((d) => {
@@ -985,10 +1069,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setScope,
       dateRange,
       setDateRange,
+      settingsPersistence,
+      retrySettingsSync,
+      setAllocationWorkspace,
+      setHoldingReferenceElection,
       addTransaction,
       setTransactionsReviewed,
       updateTransaction,
       reviewFunding,
+      reviewFundingGroup,
       confirmBankFunding,
       assignTransactionSymbol,
       enrichDividendSymbols,
@@ -1036,10 +1125,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setScope,
       dateRange,
       setDateRange,
+      settingsPersistence,
+      retrySettingsSync,
+      setAllocationWorkspace,
+      setHoldingReferenceElection,
       addTransaction,
       setTransactionsReviewed,
       updateTransaction,
       reviewFunding,
+      reviewFundingGroup,
       confirmBankFunding,
       assignTransactionSymbol,
       enrichDividendSymbols,

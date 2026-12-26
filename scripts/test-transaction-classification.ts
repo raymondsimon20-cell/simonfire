@@ -21,6 +21,8 @@ assert.equal(classify({ rawType: 'JOURNAL', description: 'Federal Tax Withheld',
 assert.equal(classify({ rawType: 'JOURNAL', description: 'NRA WITHHOLDING', amount: -30 }), 'Tax Withholding')
 assert.equal(classify({ rawType: 'JOURNAL', description: 'Margin interest charged', amount: -18 }), 'Interest')
 assert.equal(classify({ rawType: 'JOURNAL', description: 'TRF FUNDS FROM TYPE 1 TO TYPE 2', amount: 500 }), 'Transfer')
+assert.equal(classify({ rawType:'TRANSFER', description:'Internal move with fee', amount:-102 }), 'Transfer','gross transfer amounts mentioning an included fee are not wholly fee expenses')
+assert.equal(classify({ rawType:'FEE', description:'Wire transfer fee', amount:-2 }), 'Fee','a separate transfer fee remains an expense')
 assert.equal(classify({ rawType: 'JOURNAL', description: '1 FOR 10 REVERSE STOCK SPLIT', amount: 0 }), 'Corporate Action')
 assert.equal(classify({ rawType: 'RECEIVE_AND_DELIVER', description: 'MANDATORY REORGANIZATION SHARE ADJUSTMENT', amount: 0 }), 'Corporate Action')
 assert.equal(classify({ rawType: 'JOURNAL', description: 'CASH IN LIEU OF FRACTIONAL SHARE', amount: 14.22 }), 'Sell')

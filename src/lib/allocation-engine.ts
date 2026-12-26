@@ -1,5 +1,6 @@
 import { BUCKETS, bucketOf, type Bucket } from './buckets'
-import type {Position} from './types'
+import type {Account, Position, SmaSnapshot} from './types'
+import { scoreAllocationFactors, normalizeFactorWeights, type FactorWeights } from './allocation-evidence'
 import type { Signal } from './insights'
 import {normTicker} from './plan'
 
@@ -38,6 +39,7 @@ export function allocationBucketBudgets(values: Record<Bucket, number>, target: 
 }
 
 export interface AllocationHolding {
+  candidate?:boolean
   symbol: string
   name: string
   price: number
@@ -50,14 +52,18 @@ export interface AllocationHolding {
   trendConfidence?:'high'|'medium'|'low'
   classificationConfidence?:'high'|'medium'|'low'
   riskFlags?:string[]
+  totalReturns?:Record<'return12m'|'return24m',import('./allocation-evidence').FactorResult>
+  factorScore?:ReturnType<typeof scoreAllocationFactors>
   priorityScore?:number
   priorityGap?:number
   priorityFactors?:{trend:number;catchUp:number;trendWeight:number}
 }
 
-/** Score only observed trend strength and a holding's room to its size target.
+export interface AllocationScoring {weightsByBucket:Partial<Record<Bucket,FactorWeights>>;evidence:import('./allocation-evidence').AllocationEvidence[];snapshots:Record<string,SmaSnapshot>;accountId:string;now?:number;smaWindow?:50|100|200;returnWindow?:'return12m'|'return24m'}
+
+/** Six-factor scoring when evidence context is supplied; legacy trend/catch-up otherwise.
  * Eligibility remains separate, so a high score cannot unblock stale evidence. */
-export function rankAllocationHoldings(holdings:Record<Bucket,AllocationHolding[]>,budgets:Record<Bucket,number>,maxWeight:number,trendWeights:Partial<Record<Bucket,number>>={}) {
+export function rankAllocationHoldings(holdings:Record<Bucket,AllocationHolding[]>,budgets:Record<Bucket,number>,maxWeight:number,trendWeights:Partial<Record<Bucket,number>>={},scoring?:AllocationScoring) {
   const positive=(value:number)=>Number.isFinite(value)?Math.max(0,value):0
   const total=BUCKETS.reduce((s,b)=>s+positive(budgets[b])+holdings[b].reduce((n,r)=>n+positive(r.value),0),0)
   const cap=total*(Number.isFinite(maxWeight)?Math.max(1,Math.min(100,maxWeight)):20)/100
@@ -70,7 +76,12 @@ export function rankAllocationHoldings(holdings:Record<Bucket,AllocationHolding[
       const priorityGap=Math.max(0,Math.min(target-positive(r.value),cap-(globalValues.get(normTicker(r.symbol))??0)))
       const trend=Number.isFinite(r.trendScore)?Math.min(100,Math.max(0,(r.trendScore!+100)/2)):0
       const catchUp=target>0?Math.min(100,priorityGap/target*100):0
-      return {...r,priorityGap,priorityScore:Math.round((trend*trendWeight+catchUp*(100-trendWeight))/100),priorityFactors:{trend,catchUp,trendWeight}}
+      const snapshot=scoring?.snapshots[r.symbol]??scoring?.snapshots[normTicker(r.symbol)]
+      const sma=snapshot?.[scoring?.smaWindow===50?'sma50':scoring?.smaWindow===100?'sma100':'sma200']??null
+      const age=(scoring?.now??Date.now())-Date.parse(snapshot?.asOf??'')
+      const factorScore=scoring?scoreAllocationFactors({symbol:r.symbol,bucket:b,price:r.price,sma,smaFresh:Number.isFinite(age)&&age>=0&&age<=7*86400000&&r.trendConfidence!=='low',catchUp,evidence:scoring.evidence,accountId:scoring.accountId,now:scoring.now},normalizeFactorWeights(scoring.weightsByBucket[b]??{}),scoring.returnWindow):undefined
+      const totalReturns=scoring?Object.fromEntries((['return12m','return24m'] as const).map(period=>[period,scoreAllocationFactors({symbol:r.symbol,bucket:b,price:r.price,sma,smaFresh:false,catchUp,evidence:scoring.evidence,accountId:scoring.accountId,now:scoring.now},normalizeFactorWeights(scoring.weightsByBucket[b]??{}),period).factors.totalReturn])) as AllocationHolding['totalReturns']:undefined
+      return {...r,priorityGap,factorScore,totalReturns,priorityScore:factorScore?.score??Math.round((trend*trendWeight+catchUp*(100-trendWeight))/100),priorityFactors:{trend,catchUp,trendWeight}}
     })]
   })) as Record<Bucket,AllocationHolding[]>
 }
@@ -126,7 +137,7 @@ export function allocationOrders(
     const budget = budgets[bucket]
     if (!Number.isFinite(budget) || budget <= 0) continue
     const grouped=new Map<string,AllocationHolding>()
-    for(const row of holdings[bucket].filter(row=>row.value>=0&&Number.isFinite(row.value))){const key=normTicker(row.symbol),old=grouped.get(key);if(old){old.value+=row.value;old.annualIncome+=row.annualIncome;if(row.classificationConfidence==='low')old.classificationConfidence='low';if(row.trendEligible===false)old.trendEligible=false}else grouped.set(key,{...row})}
+    for(const row of holdings[bucket].filter(row=>row.value>=0&&Number.isFinite(row.value))){const key=normTicker(row.symbol),old=grouped.get(key);if(old){old.value+=row.value;old.annualIncome+=row.annualIncome;if(row.classificationConfidence==='low')old.classificationConfidence='low';if(row.trendEligible===false)old.trendEligible=false;if(row.allocationAllowed===false)old.allocationAllowed=false;if(row.trendConfidence==='low')old.trendConfidence='low'}else grouped.set(key,{...row})}
     const rows=[...grouped.values()]
     if (!rows.length) continue
     const target = (rows.reduce((sum, row) => sum + row.value, 0) + budget) / rows.length
@@ -228,6 +239,7 @@ export function allocationDestinationEligible(source:Position,bucket:Bucket,acco
   const destination={...source,accountId,allocationBucket:undefined,allocationBucketSource:undefined}
   const valid=Object.entries(overrides).filter(([key,value])=>key.lastIndexOf('|')>0&&normTicker(key.slice(key.lastIndexOf('|')+1))===normTicker(source.symbol)&&BUCKETS.includes(value))
   const exact=valid.find(([key])=>key.slice(0,key.lastIndexOf('|'))===accountId)?.[1]
+  if(!exact&&source.accountId===accountId&&source.shares===0&&source.id.startsWith('research:')&&source.allocationBucket===bucket)return true
   const choices=new Set(valid.map(([,value])=>value))
   return (exact??(choices.size===1?[...choices][0]:bucketOf(destination)))===bucket
 }
@@ -246,4 +258,39 @@ export function allocationProjection(holdings: Record<Bucket, AllocationHolding[
     valueAfter: valueBefore + spend,
     yieldAfter: valueBefore + spend > 0 ? (incomeBefore + addedIncome) / (valueBefore + spend) : 0,
   }
+}
+
+/** Model quotes without changing the underlying financial records. A ticker's
+ * market price applies to its holdings in every scoped account. */
+export function revalueAllocationPositions(positions:Position[],quotes:{symbol:string;price:number}[]):Position[]{
+  const prices=new Map(quotes.filter(q=>Number.isFinite(q.price)&&q.price>0).map(q=>[normTicker(q.symbol),q.price]))
+  return positions.map(p=>{const price=prices.get(normTicker(p.symbol));return !p.isOption&&price!==undefined&&price!==p.lastPrice?{...p,lastPrice:price}:p})
+}
+/** Check the same minimum quantity and dust floor as the order engine before
+ * scarce focus slots are consumed. The final engine still enforces all caps. */
+export function allocationFocusCandidates(holdings:Record<Bucket,AllocationHolding[]>,budgets:Record<Bucket,number>,wholeShares:boolean):AllocationHolding[]{
+  return BUCKETS.flatMap(bucket=>holdings[bucket].filter(row=>{
+    if(!hasPriorityTrend(row)||row.allocationAllowed===false||!Number.isFinite(row.price)||row.price<=0||!Number.isFinite(budgets[bucket])||budgets[bucket]<=0)return false
+    const increment=row.price/(wholeShares?1:1000)
+    const minimum=increment*(Math.floor((.5+1e-9)/increment)+1)
+    return (row.priorityGap??0)+1e-9>=minimum&&budgets[bucket]+1e-9>=minimum
+  }))
+}
+
+/** Quote-only account model: preserve all broker cash/debt and hard caps while
+ * applying the exact position repricing delta to any reported broker equity. */
+export function allocationModeledAccounts(accounts:Account[],before:Position[],after:Position[]):Account[]{
+  const totals=(positions:Position[])=>{
+    const result=new Map<string,number>()
+    for(const p of positions){const value=p.shares*p.lastPrice;if(!Number.isFinite(value))throw new Error('Non-finite modeled allocation position value');const sum=(result.get(p.accountId)??0)+value;if(!Number.isFinite(sum))throw new Error('Non-finite modeled allocation account value');result.set(p.accountId,sum)}
+    return result
+  }
+  const old=totals(before),modeled=totals(after)
+  return accounts.map(account=>{
+    const delta=(modeled.get(account.id)??0)-(old.get(account.id)??0)
+    if(delta===0||account.equity===undefined)return account
+    const equity=account.equity+delta
+    if(!Number.isFinite(equity))throw new Error('Non-finite modeled allocation equity')
+    return {...account,equity}
+  })
 }

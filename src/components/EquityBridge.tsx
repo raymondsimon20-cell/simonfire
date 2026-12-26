@@ -5,15 +5,17 @@ import { monthLabel, shortDate, usd } from '../lib/format'
 import { Waterfall } from './Charts'
 import { TransactionDrawer } from './TransactionDrawer'
 import { statementBridgeValues } from '../lib/statement-history'
+import { useInternalTransferIds } from '../lib/store'
 
 export function EquityBridge({ close, transactions, positions, accounts, scope, chart = false }: {
   close: MonthClose; transactions: Transaction[]; positions: Position[]; accounts: Account[]; scope: string; chart?: boolean
 }) {
+  const internalIds = useInternalTransferIds()
   const [selected, setSelected] = useState<number | null>(null)
   const [transactionId, setTransactionId] = useState<string | null>(null)
   const step = selected == null ? null : close.bridge[selected]
-  const monthly = transactions.filter((t) => t.date.slice(0, 7) === close.ym)
-  const rows = bridgeTransactions(transactions, close.ym, selected)
+  const monthly = transactions.filter((t) => (scope === 'all' || t.accountId === scope) && t.date.slice(0, 7) === close.ym)
+  const rows = bridgeTransactions(transactions, close.ym, selected, scope, internalIds)
   const scopedAccounts = accounts.filter((a) => scope === 'all' || a.id === scope)
   const byTicker = new Map<string, number>()
   for (const p of positions) byTicker.set(p.symbol, (byTicker.get(p.symbol) ?? 0) + p.shares * p.lastPrice)
@@ -38,7 +40,7 @@ export function EquityBridge({ close, transactions, positions, accounts, scope, 
         <dl className="mt-3 space-y-2 text-xs">{close.statement.statements.map((row) => <div key={`${row.accountMask}-${row.month}`}><Detail label={`${row.source} · ${row.accountMask ? `•••${row.accountMask}` : 'Unassigned account'}`} value={knownValue(selected!) ? statementBridgeValues(row)[selected!] : undefined}/><p className="text-faint">{row.fileName}{row.asOf ? ` · ${shortDate(row.asOf)}` : ''}</p>{selected === 3 && row.flowsAvailable !== false && <><Detail label="Dividends and interest" value={row.dividendsInterest}/><Detail label="Expenses" value={row.expenses}/></>}</div>)}</dl>
       </> : <>
       {(selected === 1 || selected === 2 || selected === 3) && <>
-        <p className="mt-3 text-xs text-muted">{selected === 3 ? 'Realized profit or loss, not sale proceeds. Missing P/L contributes $0 to this bridge.' : selected === 2 ? 'Income less operating expenses, including withdrawals, bill payments, margin interest, fees, and withholding.' : 'Recorded contributions for this month.'}</p>
+        <p className="mt-3 text-xs text-muted">{selected === 3 ? 'Realized profit or loss, not sale proceeds. Missing P/L contributes $0 to this bridge.' : selected === 2 ? 'Income less bills, margin interest, fees, verified transfer fees, and withholding. External funding withdrawals and pending activity are excluded.' : 'Confirmed outside contributions and paychecks for this month. Transfers between your accounts and pending deposits are excluded.'}</p>
         {rows.length === 0 ? <p className="mt-3 text-sm text-muted">No contributing transactions in this month.</p> : <div className="mt-3 max-h-80 overflow-auto"><table className="w-full text-left text-xs"><thead><tr className="text-muted"><th className="p-2">Date / account</th><th className="p-2">Ticker / transaction</th><th className="p-2 text-right">{selected === 3 ? 'Realized P/L' : 'Amount'}</th></tr></thead><tbody>{rows.map(({ transaction: t, value }) => <tr key={t.id} className="border-t border-border-soft"><td className="p-2 whitespace-nowrap">{shortDate(t.date)}<div className="text-faint">{accountName(t.accountId)}</div></td><td className="p-2"><button type="button" onClick={() => setTransactionId(t.id)} className="text-left text-brand underline">{t.symbol || t.type}</button><div className="mt-1 text-faint">{t.description || t.type}</div>{selected === 3 && t.plEstimated && <div className="text-faint">Estimated P/L</div>}{selected === 3 && t.pl == null && <div className="text-[#f0a94a]">P/L missing</div>}</td><td className={`num p-2 text-right whitespace-nowrap ${value < 0 ? 'text-neg' : 'text-pos'}`}>{usd(value, { sign: true })}</td></tr>)}</tbody><tfoot><tr><th colSpan={2} className="p-2">Transaction total</th><td className="num p-2 text-right">{usd(total, { sign: true })}</td></tr></tfoot></table></div>}
       </>}
       {selected === 4 && <p className="mt-3 text-sm text-muted">Market movement requires recorded beginning and ending equity. Those historical balances are unavailable; no market gain or loss is assigned.</p>}

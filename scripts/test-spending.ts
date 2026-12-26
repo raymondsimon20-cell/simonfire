@@ -1,5 +1,7 @@
 import { strict as assert } from 'node:assert'
+import { test } from 'node:test'
 import { averageMonthlyContributions, averagePortfolioSpending, spendingExclusionKey } from '../src/lib/spending'
+import { fundingTransfers } from '../src/lib/funding-review'
 import { isPayrollDeposit } from '../src/lib/transaction-classification'
 import type { Transaction, TxnType } from '../src/lib/types'
 
@@ -18,10 +20,10 @@ const result = averagePortfolioSpending([
 
 assert.ok(result)
 assert.equal(result.months, 11)
-assert.equal(result.total, 3_605)
-assert.equal(result.monthlyAverage, 327.73)
-assert.equal(result.transactionCount, 4)
-assert.equal(result.livingSpending, 3_000)
+assert.equal(result.total, 1_605, 'funding withdrawals are not living spending')
+assert.equal(result.monthlyAverage, 145.91)
+assert.equal(result.transactionCount, 3)
+assert.equal(result.livingSpending, 1_000)
 assert.equal(result.marginInterest, 550)
 assert.equal(result.fees, 55)
 assert.equal(result.taxWithholding, 5_000)
@@ -67,3 +69,55 @@ for (const d of ['ACH Deposit — Payroll', 'DFAS-CLEVELAND MIL PAY', 'DIR DEP A
 for (const d of ['TRANSFER FUNDS FROM SCHWAB BANK', 'LOAN PROCEEDS', 'MONEYLINK DEPOSIT']) assert.ok(!isPayrollDeposit(d, 100), d)
 assert.ok(!isPayrollDeposit('PAYROLL', -100))
 console.log('portfolio spending tests passed')
+
+test('spending excludes external funding and unresolved saved withdrawals', () => {
+  const rows: Transaction[] = [
+    txn('start', '2026-06-01', 'Dividend', 1),
+    txn('bill', '2026-07-10', 'Bill Payment', -100),
+    { ...txn('outside', '2026-07-11', 'Withdrawal', -2000), fundingReview: { kind: 'external', purpose: 'funding' } },
+    { ...txn('pending', '2026-07-12', 'Withdrawal', -3000), fundingReview: { kind: 'internal', pairId: 'missing' } },
+    txn('interest', '2026-07-13', 'Interest', -5),
+  ]
+  const result = averagePortfolioSpending(rows, '2026-09-12')!
+  assert.equal(result.total, 105)
+  assert.equal(result.livingSpending, 100)
+  assert.equal(result.monthlyAverage, 35)
+  assert.equal(result.transactionCount, 2)
+})
+
+test('spending preserves confirmed split-transfer fees across month and account selection', () => {
+  const rows: Transaction[] = [
+    txn('start', '2026-07-01', 'Dividend', 1),
+    { ...txn('out', '2026-08-31', 'Withdrawal', -1002), fundingReview: { kind: 'internal', pairId: 'fee-split', fee: 2 } },
+    { ...txn('in1', '2026-09-01', 'Contribution', 600), accountId: 'a2', fundingReview: { kind: 'internal', pairId: 'fee-split' } },
+    { ...txn('in2', '2026-09-01', 'Contribution', 400), accountId: 'a2', fundingReview: { kind: 'internal', pairId: 'fee-split' } },
+  ]
+  const result = averagePortfolioSpending(rows, '2026-09-12')!
+  assert.equal(result.total, 2, 'the current-month partners still establish proof for the prior month fee')
+  assert.equal(result.fees, 2)
+  assert.equal(result.livingSpending, 0)
+  const ids = fundingTransfers(rows).ids
+  assert.equal(averagePortfolioSpending(rows.filter(t => t.accountId === 'a1'), '2026-09-12', [], ids)!.total, 2)
+  assert.equal(averagePortfolioSpending(rows, '2026-09-12', [spendingExclusionKey(rows[1])])!.total, 0)
+})
+
+test('monthly contributions exclude pending and household transfers before selecting complete months', () => {
+  const rows: Transaction[] = [
+    txn('pay', '2026-07-01', 'W-2', 4000),
+    txn('gift', '2026-08-02', 'Contribution', 1000),
+    { ...txn('pending', '2026-08-03', 'Contribution', 9000), description: 'ACCOUNT TRANSFER awaiting partner' },
+    { ...txn('orphan', '2026-08-04', 'Contribution', 8000), fundingReview: { kind: 'internal', pairId: 'missing' } },
+    { ...txn('out', '2026-08-31', 'Withdrawal', -5000), description: 'ACCOUNT TRANSFER REF MONTH-123' },
+    { ...txn('in', '2026-09-01', 'Contribution', 5000), accountId: 'a2', description: 'ACCOUNT TRANSFER REF MONTH-123' },
+    { ...txn('early-out', '2026-06-30', 'Withdrawal', -6000), description: 'ACCOUNT TRANSFER REF EARLY-123' },
+    { ...txn('early-in', '2026-07-01', 'Contribution', 6000), accountId: 'a2', description: 'ACCOUNT TRANSFER REF EARLY-123' },
+  ]
+  const result = averageMonthlyContributions(rows, '2026-09-12')!
+  assert.equal(result.total, 5000)
+  assert.equal(result.months, 2)
+  assert.equal(result.monthlyAverage, 2500)
+  assert.equal(result.transactionCount, 2)
+  const ids = fundingTransfers(rows).ids
+  assert.equal(averageMonthlyContributions(rows.filter(t => t.accountId === 'a2'), '2026-09-12', ids)!.total, 0)
+  assert.equal(averageMonthlyContributions(rows, '2026-09-12', ids, ['W-2'])!.total, 4000)
+})

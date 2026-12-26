@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict'
+import {EMPTY_ALLOCATION_WORKSPACE} from '../src/lib/allocation-workspace'
+import {validateAllocationWorkspace,validateAllocationRecords,mergeAllocationRecords,migrateAllocationCaches,allocationElectionKey,stampAllocationWorkspace} from '../src/lib/allocation-persistence'
+import {writeReviewCache,type ReviewStorage} from '../src/lib/review-cache'
+const now=Date.parse('2026-10-15T18:00:00Z')
+const workspace={...EMPTY_ALLOCATION_WORKSPACE,weights:{Growth:{sma:2,totalReturn:2,income:2,nav:0,maintenance:2,catchUp:2}}}
+const entry={updatedAt:'2026-10-15T17:00:00.000Z',value:workspace}
+const election={accountId:'a',symbol:'CLM',drip:'cash' as const,cadence:'Monthly',terms:'Broker account election',asOf:'2026-10-14',source:'document: Schwab October elections screen'}
+const key=allocationElectionKey('live',election.accountId,election.symbol)
+assert.equal(key,'live:a:CLM')
+const valid=validateAllocationWorkspace(workspace,'live:a',now)
+assert.ok(Math.abs(Object.values(valid.weights.Growth!).reduce((s,v)=>s+v,0)-100)<1e-8)
+assert.throws(()=>validateAllocationWorkspace({...workspace,smaWindow:75},'live:all',now),/SMA/i)
+assert.throws(()=>validateAllocationWorkspace({...workspace,evidence:[{symbol:'CLM',metric:'return12m',value:.2,asOf:'2026-10-16'}]},'live:all',now),/date/i)
+const forgedEvidence={symbol:'CLM',metric:'incomeYield',value:.1,yieldBasis:'market-price',asOf:'2026-10-14',source:'https://issuer.example/rate',sourceKind:'issuer',provenance:'provider',method:'distribution-rate'}
+assert.equal(validateAllocationWorkspace({...workspace,evidence:[forgedEvidence]},'live:all',now).evidence[0].provenance,'user','persistence cannot grant provider verification')
+assert.throws(()=>validateAllocationRecords({allocationWorkspaces:{'unknown:all':entry}},now),/scope/i)
+assert.throws(()=>validateAllocationRecords({holdingReferenceElections:{'live:b:CLM':{updatedAt:entry.updatedAt,value:election}}},now),/scope|key/i)
+const saved=validateAllocationRecords({allocationWorkspaces:{'live:a':entry},holdingReferenceElections:{[key]:{updatedAt:entry.updatedAt,value:election}}},now)
+const older=validateAllocationRecords({allocationWorkspaces:{'live:a':{...entry,updatedAt:'2026-10-14T17:00:00.000Z',value:{...workspace,smaWindow:50}}}},now)
+assert.equal(mergeAllocationRecords(saved,older,now).allocationWorkspaces['live:a'].value.smaWindow,200,'stale tabs cannot overwrite a newer shared workspace')
+assert.equal(mergeAllocationRecords(saved,{allocationWorkspaces:{'live:a':{...entry,value:{...workspace,smaWindow:50}}}},now).allocationWorkspaces['live:a'].value.smaWindow,200,'existing shared record wins equal timestamp')
+assert.deepEqual(mergeAllocationRecords(saved,{},now),saved,'older clients omitting fields cannot erase records')
+const clear=stampAllocationWorkspace('live:a',EMPTY_ALLOCATION_WORKSPACE,saved.allocationWorkspaces['live:a'],now)
+assert.equal(mergeAllocationRecords(saved,{allocationWorkspaces:{'live:a':clear}},now).allocationWorkspaces['live:a'].value.groups.length,0,'an explicit empty workspace remains a saved record')
+const memory=new Map<string,string>()
+const storage:ReviewStorage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>{memory.set(k,v)}}
+writeReviewCache(storage,'simonfire.allocation.research.v1',{'live:a':{...workspace,smaWindow:50},'sample:all':EMPTY_ALLOCATION_WORKSPACE})
+writeReviewCache(storage,'simonfire.allocation.reference-elections.v1',{[key]:election})
+const migrated=migrateAllocationCaches(saved,storage,now)
+assert.equal(migrated.allocationWorkspaces['live:a'].value.smaWindow,200,'cache cannot replace an existing saved workspace')
+assert.equal(migrated.allocationWorkspaces['sample:all'].updatedAt,'1970-01-01T00:00:00.000Z','migration never assigns a current edit timestamp')
+assert.deepEqual(migrateAllocationCaches(migrated,storage,now),migrated,'migration is idempotent')
+assert.equal(mergeAllocationRecords(saved,migrateAllocationCaches({},storage,now),now).allocationWorkspaces['live:a'].value.smaWindow,200,'shared hydration wins over migrated caches')
+assert.deepEqual(migrateAllocationCaches(saved,{...storage,getItem:()=>{throw new Error('unavailable')}},now),saved)
+const roundTrip=validateAllocationRecords(JSON.parse(JSON.stringify(saved)),now)
+assert.deepEqual(roundTrip,saved,'AppData / backup JSON roundtrip preserves new records')
+assert.throws(()=>validateAllocationRecords({allocationWorkspaces:{'live:a':{...entry,updatedAt:'2026-10-16T17:00:00Z'}}},now),/timestamp/i)
+assert.throws(()=>validateAllocationWorkspace({...workspace,candidates:[{accountId:'b',symbol:'VOO',name:'Vanguard',bucket:'Growth',classificationConfirmed:true,price:100,quoteAsOf:'2026-10-14',fetchedAt:'2026-10-15T17:00:00Z',source:'Schwab'}]},'live:a',now),/account/i)
+console.log('allocation persistence: validation, normalized weights, source/account scope, provenance, stale-write precedence, migration and backup roundtrip passed')
+const candidate={symbol:'VOO',name:'Vanguard',accountId:'a',bucket:'Growth',classificationConfirmed:true,price:100,quoteAsOf:'2026-10-14',fetchedAt:'2026-10-15T17:00:00Z',source:'Schwab',snapshot:{symbol:'VOO',price:100,sma50:99,sma100:98,sma200:97,history:252,asOf:'2026-10-14'}}
+assert.throws(()=>validateAllocationWorkspace({...workspace,candidates:[{...candidate,snapshot:{...candidate.snapshot,sma200:Infinity}}]},'live:a',now),/snapshot|SMA/i)
+assert.throws(()=>validateAllocationWorkspace({...workspace,candidates:[{...candidate,snapshot:{...candidate.snapshot,symbol:'QQQ'}}]},'live:a',now),/snapshot|ticker/i)
+assert.throws(()=>validateAllocationWorkspace({...workspace,candidates:[{...candidate,snapshot:{...candidate.snapshot,risk:{asOf:'2026-10-14',observations:252,return12m:NaN}}}]},'live:a',now),/risk/i)
+assert.equal('unexpected' in validateAllocationWorkspace({...workspace,candidates:[{...candidate,unexpected:'not persisted'}]},'live:a',now).candidates[0],false)
+assert.deepEqual(validateAllocationWorkspace(valid,'live:a',now),valid,'validation of normalized weights is idempotent across sync acknowledgements')
+import {restoreAllocationRecords} from '../src/lib/allocation-persistence'
+const restored=restoreAllocationRecords(older,saved,now)
+assert.equal(restored.allocationWorkspaces['live:a'].value.smaWindow,50,'explicit backup restoration restores the saved value')
+assert.ok(Date.parse(restored.allocationWorkspaces['live:a'].updatedAt)>Date.parse(entry.updatedAt),'restoration is a new edit that can sync over the current shared copy')
+assert.deepEqual(restoreAllocationRecords({},saved,now),saved,'older backups without these fields retain allocation settings')
+const overLimit=new Map<string,string>();const many=Object.fromEntries(Array.from({length:101},(_,i)=>[`live:account-${i}`,EMPTY_ALLOCATION_WORKSPACE]))
+writeReviewCache({getItem:k=>overLimit.get(k)??null,setItem:(k,v)=>{overLimit.set(k,v)}},'simonfire.allocation.research.v1',many)
+assert.equal(Object.keys(migrateAllocationCaches({}, {getItem:k=>overLimit.get(k)??null,setItem:()=>{}},now).allocationWorkspaces).length,100,'oversized legacy caches cannot throw and reset unrelated AppData')
+import {prepareAllocationHydration,mergeAllocationRecordsForClient} from '../src/lib/allocation-sync'
+import type {SharedPreferences} from '../src/lib/api'
+const baseline={targetAlloc:{Growth:100},bucketOverrides:{'a|VOO':'Growth'},incomePlan:{annualW2Target:0,monthlySpending:0,estimatedTaxRate:20,distributionCutPct:20,cashReserveMonths:6,marginEquityAlertPct:50,concentrationAlertPct:15,incomeCoverageAlertPct:100,allocationSizing:'priority',allocationExpenseReserve:true}} as SharedPreferences
+const offline={...baseline,targetAlloc:{Growth:50,CEFs:50},bucketOverrides:{...baseline.bucketOverrides,'a|CLM':'CEFs'},incomePlan:{...baseline.incomePlan,allocationSizing:'equal',allocationExpenseReserve:false}} as SharedPreferences
+const remote={...baseline,bucketOverrides:{...baseline.bucketOverrides,'b|GOF':'CEFs'}} as SharedPreferences
+const hydrated=prepareAllocationHydration(offline,remote,baseline,now)
+assert.equal(hydrated.ok,true)
+if(hydrated.ok){assert.deepEqual(hydrated.preferences.targetAlloc,offline.targetAlloc);assert.equal(hydrated.preferences.incomePlan?.allocationSizing,'equal');assert.equal(hydrated.preferences.incomePlan?.allocationExpenseReserve,false);assert.equal(hydrated.preferences.bucketOverrides?.['a|CLM'],'CEFs');assert.equal(hydrated.preferences.bucketOverrides?.['b|GOF'],'CEFs')}
+const hundred={allocationWorkspaces:Object.fromEntries(Array.from({length:100},(_,i)=>[`live:a-${i}`,entry]))}
+const different={allocationWorkspaces:{'live:remote':entry}}
+assert.equal(prepareAllocationHydration(hundred,different,hundred,now).ok,false,'overflow hydration is a visible result, not a thrown React updater error')
+assert.equal(mergeAllocationRecordsForClient(different,hundred,now).ok,false,'overflow acknowledgement is a visible result without deleting local entries')
+assert.equal(Object.keys(hundred.allocationWorkspaces).length,100)

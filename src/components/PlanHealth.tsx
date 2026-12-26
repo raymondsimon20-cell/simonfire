@@ -81,9 +81,9 @@ export function PlanHealth() {
   const performance = useMemo(() => {
     const cutoff = dateRangeStart(dateRange, localToday())
     const monthLabelShort = (month: string) => new Date(`${month}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })
-    const fromStatements = statementTwr(recorded, cutoff ? cutoff.slice(0, 7) : '', flowContext(transactions))
+    const fromStatements = statementTwr(recorded, cutoff ? cutoff.slice(0, 7) : '', flowContext(transactions, internalIds))
     if (fromStatements.ok) return { ok: true, twrPct: fromStatements.twrPct, label: `since ${monthLabelShort(fromStatements.startMonth)}`, basis: fromStatements.estimated ? 'Statements + saved balances' : 'Statements' }
-    const result = computeTwr(sliceFrom(coveredSeries(seriesForScope(data.twr, scope), transactions), cutoff), flowsByDate(transactions))
+    const result = computeTwr(sliceFrom(coveredSeries(seriesForScope(data.twr, scope), transactions), cutoff), flowsByDate(transactions, internalIds))
     const label = !result.ok
       ? ''
       : dateRange === 'all' || result.startDate > cutoff
@@ -92,10 +92,10 @@ export function PlanHealth() {
           ? 'last 12 months'
           : `last ${dateRange} days`
     return { ok: result.ok, twrPct: result.twrPct, label, basis: 'Price history estimate' }
-  }, [data.twr, dateRange, scope, transactions, recorded])
+  }, [data.twr, dateRange, scope, transactions, recorded, internalIds])
 
 
-  const earnings = useMemo(() => incomeAndRealizedGains(transactions, dateRangeStart(dateRange, localToday()), localToday()), [transactions, dateRange])
+  const earnings = useMemo(() => incomeAndRealizedGains(transactions, dateRangeStart(dateRange, localToday()), localToday(), internalIds), [transactions, dateRange, internalIds])
 
   const configured = plan.annualW2Target > 0 && plan.monthlySpending > 0
   const headline = !configured

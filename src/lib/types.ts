@@ -75,7 +75,11 @@ export type TxnType =
   | 'Corporate Action'
   | 'Other'
 
-export type FundingReview = { kind: 'auto' | 'external' } | { kind: 'internal'; pairId: string }
+export type FundingReview =
+  | { kind: 'auto' }
+  | { kind: 'bookkeeping'; baseType?: TxnType }
+  | { kind: 'external'; purpose?: 'funding' | 'spending'; baseType?: TxnType }
+  | { kind: 'internal'; pairId: string; fee?: number; baseType?: TxnType }
 
 export type TransactionReview = { reviewedAt: string; fingerprint: string }
 
@@ -161,6 +165,9 @@ export interface ConnectionEvent {
 }
 
 export interface AppData {
+  /** New allocation/reference settings, scoped by dataset source and account. */
+  allocationWorkspaces?: Record<string, import('./allocation-persistence').SavedAllocationWorkspace>
+  holdingReferenceElections?: Record<string, import('./allocation-persistence').SavedHoldingElection>
   /** Manual "opened in" month (YYYY-MM) per account mask; overrides inference. */
   accountOpenMonths?: Record<string, string>
   statementTransactions?: StatementTransactions[]

@@ -24,7 +24,7 @@ export default function MonthClose() {
   const idx = months.indexOf(ym)
   const selectMonth = (month: string) => setSelection({ month, scope, revision })
   const summary = useMemo(() => portfolioSummary(positions, accounts, scope, transactions), [positions, accounts, scope, transactions])
-  const mc = monthClose(accounts, transactions, scope, ym, summary, data.historicalBalances, snapshots, data.accountOpenMonths)
+  const mc = monthClose(accounts, data.transactions, scope, ym, summary, data.historicalBalances, snapshots, data.accountOpenMonths)
   const row = mc.statement
   const automatic = row?.statements.some((item) => item.source === 'Automatic snapshot')
   const withheld = flowContext(transactions).withheld.get(ym) ?? 0

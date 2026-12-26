@@ -10,7 +10,7 @@ import {
 } from 'recharts'
 import { Activity, ArrowDownRight, ArrowUpRight, Landmark, TrendingUp } from 'lucide-react'
 import clsx from 'clsx'
-import { useScoped, useStore } from '../lib/store'
+import { useInternalTransferIds, useScoped, useStore } from '../lib/store'
 import { computeTwr, flowsByDate, seriesForScope, sliceFrom, coveredSeries } from '../lib/twr'
 import { portfolioSummary } from '../lib/calc'
 import type { TwrPoint } from '../lib/types'
@@ -64,6 +64,7 @@ function ValueTooltip({ active, payload }: any) {
 
 export default function HistoricalValue() {
   const { data } = useStore()
+  const internalIds = useInternalTransferIds()
   const { scope, transactions, positions, accounts } = useScoped()
   const [showDaily, setShowDaily] = useState(false)
   const history = useMemo(() => statementHistory(data.historicalBalances ?? [], accounts, scope, data.balanceSnapshots, data.accountOpenMonths), [data.historicalBalances, data.balanceSnapshots, data.accountOpenMonths, accounts, scope])
@@ -79,7 +80,7 @@ export default function HistoricalValue() {
     return sliceFrom(normalizedSeries, startForRange(normalizedSeries.at(-1)!.date, range))
   }, [normalizedSeries, range])
 
-  const scopedFlows = useMemo(() => flowsByDate(transactions), [transactions])
+  const scopedFlows = useMemo(() => flowsByDate(transactions, internalIds), [transactions, internalIds])
   const performance = useMemo(() => computeTwr(visible, scopedFlows), [visible, scopedFlows])
   const stats = useMemo(() => {
     if (!visible.length) return null
@@ -124,7 +125,7 @@ export default function HistoricalValue() {
       </div>
 
       {history.length > 0 && <div className="mb-5 flex gap-5 border-b border-white/[.06]">{([{ daily: false, label: 'Recorded balances' }, { daily: true, label: 'Daily estimates' }]).map(({ daily, label }) => <button key={label} type="button" aria-pressed={showDaily === daily} onClick={() => setShowDaily(daily)} className={clsx('border-b-2 px-1 pb-3 text-xs transition-colors', showDaily === daily ? 'border-[#c7a96b] text-[#e1c887]' : 'border-transparent text-muted hover:text-ink')}>{label}</button>)}</div>}
-      {history.length > 0 && !showDaily ? <StatementHistory rows={statementRows} flows={flowContext(transactions)}/> : !stats ? (
+      {history.length > 0 && !showDaily ? <StatementHistory rows={statementRows} flows={flowContext(transactions, internalIds)}/> : !stats ? (
         <div className="card grid min-h-[360px] place-items-center p-8 text-center">
           <div>
             <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-surface-2 text-brand"><Activity size={22} /></div>

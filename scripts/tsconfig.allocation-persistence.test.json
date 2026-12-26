@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.margin.test.json","compilerOptions":{"jsx":"react-jsx","outDir":"/tmp/simonfire-allocation-persistence-tests"},"include":["test-allocation-persistence.ts","test-allocation-preferences.ts","test-allocation-save-api.ts"]}

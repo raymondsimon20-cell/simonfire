@@ -1,4 +1,6 @@
 import type { Transaction } from './types'
+import { fundingTransfers, transferFee } from './funding-review'
+import { ledgerCashKind } from './ledger-view'
 
 export interface SpendingAverage {
   monthlyAverage: number
@@ -39,11 +41,10 @@ function completeMonthWindow(dated: Transaction[], todayISO: string) {
 }
 
 // Average portfolio-funded spending over as many as 12 complete calendar months.
-// Explicit withdrawals and bill payments count as living spending. Negative
-// interest and fee transactions are included as portfolio carrying costs.
-// Pass internalIds (matched transfers between your own accounts) so moving money
-// between accounts is not counted as spending.
-export function averagePortfolioSpending(transactions: Transaction[], todayISO: string, exclusions: Iterable<string> = [], internalIds: ReadonlySet<string> = new Set()): SpendingAverage | null {
+// Confirmed bills count as living spending; funding and pending activity do not.
+// Negative interest and fees are portfolio carrying costs. Match the full pool
+// before selecting dates, or pass full-pool internalIds for account-filtered rows.
+export function averagePortfolioSpending(transactions: Transaction[], todayISO: string, exclusions: Iterable<string> = [], internalIds: ReadonlySet<string> = fundingTransfers(transactions).ids): SpendingAverage | null {
   const excluded = new Set(exclusions)
   const dated = transactions.filter((transaction) => /^\d{4}-\d{2}-\d{2}$/.test(transaction.date) && transaction.date <= todayISO)
   if (!dated.length) return null
@@ -53,27 +54,29 @@ export function averagePortfolioSpending(transactions: Transaction[], todayISO: 
   const { months, from, to } = window
   const spending = dated.filter((transaction) =>
     transaction.amount < 0
-    && (transaction.type === 'Bill Payment' || transaction.type === 'Withdrawal' || transaction.type === 'Interest' || transaction.type === 'Fee')
+    && ledgerCashKind(transaction, internalIds) === 'expense'
+    && (transaction.type === 'Bill Payment' || transaction.type === 'Interest' || transaction.type === 'Fee')
     && transaction.date.slice(0, 7) >= from
     && transaction.date.slice(0, 7) <= to,
   ).filter((transaction) => !excluded.has(spendingExclusionKey(transaction)) && !internalIds.has(transaction.id))
   const sumTypes = (...types: Transaction['type'][]) => spending
     .filter((transaction) => types.includes(transaction.type))
     .reduce((sum, transaction) => sum + Math.abs(transaction.amount), 0)
-  const livingSpending = sumTypes('Bill Payment', 'Withdrawal')
+  const livingSpending = sumTypes('Bill Payment')
   const marginInterest = sumTypes('Interest')
-  const fees = sumTypes('Fee')
+  const transferFees=dated.filter(t=>t.date.slice(0,7)>=from&&t.date.slice(0,7)<=to&&!excluded.has(spendingExclusionKey(t))).map(t=>transferFee(t,internalIds)).filter(fee=>fee>0)
+  const fees = sumTypes('Fee')+transferFees.reduce((sum,fee)=>sum+fee,0)
   const taxWithholding = dated
     .filter((transaction) => transaction.amount < 0 && transaction.type === 'Tax Withholding' && transaction.date.slice(0, 7) >= from && transaction.date.slice(0, 7) <= to)
     .reduce((sum, transaction) => sum + Math.abs(transaction.amount), 0)
-  const total = spending.reduce((sum, transaction) => sum + Math.abs(transaction.amount), 0)
+  const total = spending.reduce((sum, transaction) => sum + Math.abs(transaction.amount), 0)+transferFees.reduce((sum,fee)=>sum+fee,0)
   return {
     monthlyAverage: +(total / months).toFixed(2),
     total: +total.toFixed(2),
     months,
     from,
     to,
-    transactionCount: spending.length,
+    transactionCount: spending.length+transferFees.length,
     livingSpending: +livingSpending.toFixed(2),
     marginInterest: +marginInterest.toFixed(2),
     fees: +fees.toFixed(2),
@@ -91,9 +94,9 @@ export interface ContributionAverage {
 }
 
 // Average new money deposited over as many as 12 complete calendar months.
-// Only positive deposits of the given types count (default: W-2 and Contribution). Pass the ids of internal
-// transfers between your own accounts so moving money is not counted as new.
-export function averageMonthlyContributions(transactions: Transaction[], todayISO: string, excludeIds: ReadonlySet<string> = new Set(), types: readonly Transaction['type'][] = ['Contribution', 'W-2']): ContributionAverage | null {
+// Only confirmed positive deposits of the given types count. Match the full pool
+// before selecting dates, or pass full-pool ids when rows are account-filtered.
+export function averageMonthlyContributions(transactions: Transaction[], todayISO: string, excludeIds: ReadonlySet<string> = fundingTransfers(transactions).ids, types: readonly Transaction['type'][] = ['Contribution', 'W-2']): ContributionAverage | null {
   const dated = transactions.filter((transaction) => /^\d{4}-\d{2}-\d{2}$/.test(transaction.date) && transaction.date <= todayISO)
   if (!dated.length) return null
   const window = completeMonthWindow(dated, todayISO)
@@ -101,6 +104,7 @@ export function averageMonthlyContributions(transactions: Transaction[], todayIS
   const { months, from, to } = window
   const deposits = dated.filter((transaction) =>
     types.includes(transaction.type) && transaction.amount > 0 && !excludeIds.has(transaction.id)
+    && ledgerCashKind(transaction, excludeIds) === 'funding'
     && transaction.date.slice(0, 7) >= from && transaction.date.slice(0, 7) <= to)
   const total = deposits.reduce((sum, transaction) => sum + transaction.amount, 0)
   return { monthlyAverage: +(total / months).toFixed(2), total: +total.toFixed(2), months, from, to, transactionCount: deposits.length }

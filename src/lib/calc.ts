@@ -1,9 +1,10 @@
 import type { Account, HistoricalBalance, MonthlyBalanceSnapshot, Position, Transaction } from './types'
 import { normTicker } from './plan'
 import { isClosingSale } from './transaction-review'
-import { internalTransferIds, statementBridgeValues, statementHistory, type StatementMonth } from './statement-history'
+import { statementBridgeValues, statementHistory, type StatementMonth } from './statement-history'
 import { brokerageDate } from './balance-snapshots'
-import {ledgerCashKind} from './ledger-view'
+import {ledgerCashKind,ledgerMovement} from './ledger-view'
+import {transferFee,fundingTransfers} from './funding-review'
 
 // ---------- Position-level ----------
 export interface PosMetrics {
@@ -225,8 +226,11 @@ export function portfolioSummary(
 // ---------- Shared transaction classification ----------
 const INCOME_TYPES = new Set(['Dividend', 'Interest', 'Other'])
 
-export function operatingAmount(t: Transaction): number {
-  return (t.amount > 0 && INCOME_TYPES.has(t.type)) || isExpense(t) ? t.amount : 0
+export function operatingAmount(t: Transaction,ids:ReadonlySet<string>=new Set()): number {
+  const kind=ledgerCashKind(t,ids)
+  if(kind==='internal')return -transferFee(t,ids)
+  if(kind==='funding'||kind==='unresolved'||kind==='none')return 0
+  return (t.amount>0&&INCOME_TYPES.has(t.type))||kind==='expense'?t.amount:0
 }
 
 export function isInflow(t: Transaction) {
@@ -247,6 +251,10 @@ export function isCapital(t: Transaction) {
   return t.type === 'Buy' || (t.type === 'Sell' && t.amount !== 0)
 }
 
+function contributionAmount(t: Transaction, internalIds: ReadonlySet<string>): number {
+  return t.amount > 0 && (t.type === 'Contribution' || t.type === 'W-2') && ledgerCashKind(t, internalIds) === 'funding' ? t.amount : 0
+}
+
 // ---------- Cash flow ----------
 export interface CashFlow {
   totalIncome: number
@@ -261,7 +269,7 @@ export interface CashFlow {
 
 // internalIds: matched transfers between your own accounts. Both legs are left
 // out, so moving money between accounts is neither spending nor a contribution.
-export function cashFlow(txns: Transaction[], fromISO: string, toISO: string, internalIds: ReadonlySet<string> = new Set()): CashFlow {
+export function cashFlow(txns: Transaction[], fromISO: string, toISO: string, internalIds: ReadonlySet<string> = fundingTransfers(txns).ids): CashFlow {
   const inRange = txns.filter((t) => t.date >= fromISO && t.date <= toISO && !internalIds.has(t.id))
   let totalIncome = 0
   let totalExpenses = 0
@@ -272,18 +280,24 @@ export function cashFlow(txns: Transaction[], fromISO: string, toISO: string, in
   const perDay = new Map<string, number>()
 
   for (const t of inRange) {
-    if (t.amount > 0 && INCOME_TYPES.has(t.type)) {
+    const kind = ledgerCashKind(t, internalIds)
+    if(kind==='unresolved'||kind==='internal'||kind==='none')continue
+    if (kind === 'inflow' && t.amount > 0 && INCOME_TYPES.has(t.type)) {
       totalIncome += t.amount
       perDay.set(t.date, (perDay.get(t.date) ?? 0) + t.amount)
     }
-    if (isExpense(t)) {
+    if (kind === 'expense' && isExpense(t)) {
       totalExpenses += -t.amount
       perDay.set(t.date, (perDay.get(t.date) ?? 0) + t.amount)
     }
     if (t.type === 'Interest' && t.amount < 0) marginCost += -t.amount
-    if (t.type === 'Contribution' || t.type === 'W-2') contributions += t.amount
+    contributions += contributionAmount(t, internalIds)
     if (t.type === 'Withdrawal') cashWithdrawals += -t.amount
     if (t.type === 'Buy') capitalDeployed += -t.amount
+  }
+  for(const t of txns.filter(t=>t.date>=fromISO&&t.date<=toISO)){
+    const fee=transferFee(t,internalIds)
+    if(fee){totalExpenses+=fee;perDay.set(t.date,(perDay.get(t.date)??0)-fee)}
   }
 
   // Build a continuous daily series across the range.
@@ -614,10 +628,11 @@ export interface MonthClose {
 }
 
 // Match each transaction-backed bridge step, including missing sale P/L for review.
-export function bridgeTransactions(transactions: Transaction[], ym: string, step: number | null) {
-  return transactions.filter((t) => t.date.slice(0, 7) === ym).flatMap((transaction) => {
-    if (step === 1 && (transaction.type === 'Contribution' || transaction.type === 'W-2')) return [{ transaction, value: transaction.amount }]
-    if (step === 2 && operatingAmount(transaction) !== 0) return [{ transaction, value: operatingAmount(transaction) }]
+export function bridgeTransactions(transactions: Transaction[], ym: string, step: number | null, scope = 'all', internalIds: ReadonlySet<string> = fundingTransfers(transactions).ids) {
+  return transactions.filter((t) => (scope === 'all' || t.accountId === scope) && t.date.slice(0, 7) === ym).flatMap((transaction) => {
+    const contribution = contributionAmount(transaction, internalIds)
+    if (step === 1 && contribution !== 0) return [{ transaction, value: contribution }]
+    if (step === 2 && operatingAmount(transaction,internalIds) !== 0) return [{ transaction, value: operatingAmount(transaction,internalIds) }]
     if (step === 3 && transaction.type === 'Sell' && (transaction.pl != null || isClosingSale(transaction))) return [{ transaction, value: transaction.pl ?? 0 }]
     return []
   }).sort((a, b) => b.transaction.date.localeCompare(a.transaction.date))
@@ -637,19 +652,19 @@ export function monthClose(
   historicalBalances: HistoricalBalance[] = [],
   snapshots: MonthlyBalanceSnapshot[] = [],
   openMonths: Record<string, string> = {},
+  internalIds: ReadonlySet<string> = fundingTransfers(txns).ids,
 ): MonthClose {
-  const internal = internalTransferIds(txns)
+  // Establish proof from all accounts and dates before selecting account flows.
+  // Callers with preselected rows can supply ids matched from their full pool.
+  const scoped = scope === 'all' ? txns : txns.filter(t => t.accountId === scope)
   const flowsOf = (m: string) => {
-    const t = txns.filter((x) => x.date.slice(0, 7) === m && !internal.has(x.id))
-    const contributions = t
-      .filter((x) => x.type === 'Contribution' || x.type === 'W-2')
-      .reduce((s, x) => s + x.amount, 0)
-    const cf = cashFlow(t, m + '-01', m + '-31')
+    const t = scoped.filter((x) => x.date.slice(0, 7) === m)
+    const cf = cashFlow(t, m + '-01', m + '-31', internalIds)
     const realized = t
       .filter((x) => x.type === 'Sell')
       .reduce((s, x) => s + (x.pl ?? 0), 0)
     const realizedEstimated = t.some((x) => x.type === 'Sell' && x.pl != null && x.plEstimated)
-    return { contributions, netOperating: cf.netOperating, realized, realizedEstimated }
+    return { contributions: cf.contributions, netOperating: cf.netOperating, realized, realizedEstimated }
   }
 
   // Transactions alone cannot establish past net equity or market movement.
@@ -705,54 +720,41 @@ export function monthClose(
 
 // ---------- Ledger ----------
 export interface LedgerKpis {
-  totalInflows: number
-  inflowCount: number
-  totalExpenses: number
-  expenseCount: number
-  capitalDeployed: number
-  capitalCount: number
-  netCashMovement: number
-  totalCount: number
-  cashActivityCount:number
-  internalCount:number
-  unresolvedCount:number
+  totalInflows:number;inflowCount:number;totalExpenses:number;expenseCount:number
+  capitalDeployed:number;capitalCount:number;netCashMovement:number;totalCount:number
+  cashActivityCount:number;internalCount:number;unresolvedCount:number
+  fundingIn:number;fundingOut:number;fundingOutCount:number
+  internalIn:number;internalOut:number;internalNet:number;unresolvedCash:number
 }
 
-export function ledgerKpis(txns: Transaction[], internalIds:ReadonlySet<string>=new Set()): LedgerKpis {
-  let totalInflows = 0
-  let inflowCount = 0
-  let totalExpenses = 0
-  let expenseCount = 0
-  let capitalDeployed = 0
-  let capitalCount = 0
-  let internalCount=0,unresolvedCount=0
-  for (const t of txns) {
+export function ledgerKpis(txns:Transaction[],internalIds:ReadonlySet<string>=new Set()):LedgerKpis {
+  let totalInflows=0,inflowCount=0,totalExpenses=0,expenseCount=0,capitalDeployed=0,capitalCount=0
+  let internalCount=0,unresolvedCount=0,cashActivityCount=0,fundingIn=0,fundingOut=0,fundingOutCount=0,internalIn=0,internalOut=0,unresolvedCash=0
+  for(const t of txns){
     const kind=ledgerCashKind(t,internalIds)
-    if(kind==='internal'){internalCount++;continue}
-    if(kind==='unresolved'){unresolvedCount++;continue}
-    if(kind==='none')continue
-    if (kind === 'capital') {
-      capitalDeployed += -t.amount
-      capitalCount++
-    } else if (t.amount > 0) {
-      totalInflows += t.amount
-      inflowCount++
-    } else if (t.amount < 0) {
-      totalExpenses += -t.amount
-      expenseCount++
+    if(kind==='internal'){
+      internalCount++
+      if(ledgerMovement(t,internalIds)==='Account transfer'){
+        const fee=transferFee(t,internalIds),principal=t.amount+fee
+        if(principal>0)internalIn+=principal;else internalOut-=principal
+        if(fee){totalExpenses+=fee;expenseCount++}
+        cashActivityCount++
+      }
+      continue
     }
+    if(kind==='unresolved'){unresolvedCount++;unresolvedCash+=t.amount;continue}
+    if(kind==='none')continue
+    cashActivityCount++
+    if(kind==='funding'){
+      if(t.amount>0){fundingIn+=t.amount;totalInflows+=t.amount;inflowCount++}
+      else{fundingOut-=t.amount;fundingOutCount++}
+    }else if(kind==='capital'){capitalDeployed-=t.amount;capitalCount++}
+    else if(t.amount>0){totalInflows+=t.amount;inflowCount++}
+    else{totalExpenses-=t.amount;expenseCount++}
   }
-  return {
-    totalInflows,
-    inflowCount,
-    totalExpenses,
-    expenseCount,
-    capitalDeployed,
-    capitalCount,
-    netCashMovement: totalInflows - totalExpenses - capitalDeployed,
-    totalCount: txns.length,
-    cashActivityCount:inflowCount+expenseCount+capitalCount,internalCount,unresolvedCount,
-  }
+  return {totalInflows,inflowCount,totalExpenses,expenseCount,capitalDeployed,capitalCount,
+    netCashMovement:totalInflows-totalExpenses-capitalDeployed-fundingOut+internalIn-internalOut,
+    totalCount:txns.length,cashActivityCount,internalCount,unresolvedCount,fundingIn,fundingOut,fundingOutCount,internalIn,internalOut,internalNet:internalIn-internalOut,unresolvedCash}
 }
 
 export interface LedgerMonth {
@@ -763,9 +765,12 @@ export interface LedgerMonth {
   deployed: number
   net: number
   rows: Transaction[]
+  fundingOut:number
+  internalNet:number
+  hiddenCount:number
 }
 
-export function groupByMonth(txns: Transaction[],internalIds:ReadonlySet<string>=new Set()): LedgerMonth[] {
+export function groupByMonth(txns: Transaction[],internalIds:ReadonlySet<string>=new Set(),visibleIds?:ReadonlySet<string>): LedgerMonth[] {
   const map = new Map<string, Transaction[]>()
   for (const t of txns) {
     const k = t.date.slice(0, 7)
@@ -777,14 +782,16 @@ export function groupByMonth(txns: Transaction[],internalIds:ReadonlySet<string>
     rows.sort((a,b)=>b.date.localeCompare(a.date))
     const summary=ledgerKpis(rows,internalIds)
     const inflows=summary.totalInflows,expenses=summary.totalExpenses,deployed=summary.capitalDeployed
+    const visible=visibleIds?rows.filter(t=>visibleIds.has(t.id)):rows
     out.push({
       ym,
-      count: rows.length,
+      count: visible.length,
       inflows,
       expenses,
       deployed,
-      net: inflows - expenses - deployed,
-      rows,
+      net: summary.netCashMovement,
+      fundingOut:summary.fundingOut,internalNet:summary.internalNet,
+      rows:visible,hiddenCount:rows.length-visible.length,
     })
   }
   out.sort((a, b) => (a.ym < b.ym ? 1 : -1))

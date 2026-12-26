@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { incomePerformance, incomeAndRealizedGains, internalTransferIds, recordedIncomePerformance } from '../src/lib/income-performance'
 import { statementHistory } from '../src/lib/statement-history'
 import { equityGrowth } from '../src/lib/equity-growth'
-import { fundingTransfers, saveFundingReview } from '../src/lib/funding-review'
+import { fundingTransfers, saveFundingReview, saveFundingGroup } from '../src/lib/funding-review'
 import { applyTransactionOverrides, cleanTransactionOverrides } from '../src/lib/transaction-overrides'
 import type { AppData } from '../src/lib/types'
 import type { Account } from '../src/lib/types'
@@ -76,8 +76,8 @@ console.log('income performance tests passed')
   assert.equal(equityGrowth([{ ...rows[0], openingEquity: undefined }], [], accounts).value, null)
   const balances = [{ ...statement('2026-08', 10000, 5000, 0), withdrawals: -5000 }, { ...statement('2026-08', 2000, 11000, 8000, '2222'), withdrawals: 0 }]
   const transfer = [
-    { ...txn('Withdrawal', -5000, '2026-08-10'), id: 'out' },
-    { ...txn('Contribution', 5000, '2026-08-11'), id: 'in', accountId: 'b' },
+    { ...txn('Withdrawal', -5000, '2026-08-10'), id: 'out',description:'ACCOUNT TRANSFER REF PLAN-123' },
+    { ...txn('Contribution', 5000, '2026-08-11'), id: 'in', accountId: 'b',description:'ACCOUNT TRANSFER REF PLAN-123' },
     { ...txn('Contribution', 3000, '2026-08-15'), id: 'paycheck', accountId: 'b' },
   ]
   const internal = calculate(balances, transfer, 'all')
@@ -127,13 +127,25 @@ console.log('income performance tests passed')
   assert.equal(repaired.fundingNeedsReview, false)
   assert.equal(repaired.transferMatches.length, 1)
   assert.deepEqual(repaired.transferMatches[0], { incoming: classifiedTransfers[1], outgoing: classifiedTransfers[0] })
+  const splitData={accounts,transactions:[{...classifiedTransfers[0]},{...classifiedTransfers[1],amount:3000},{...classifiedTransfers[1],id:'in-split',amount:2000},classifiedTransfers[2]]} as AppData
+  assert.equal(saveFundingGroup(splitData,['out','in','in-split'],0,'split-history'),true)
+  const splitResult=calculate(balances,splitData.transactions,'all')
+  assert.equal(splitResult.transferGroups.length,1,'funding audit retains split groups rather than hiding them in pair-only data')
+  assert.equal(splitResult.transferGroups[0].incoming.length,2)
+  assert.equal(splitResult.internalDeposits,5000)
+  assert.equal(splitResult.value,1000)
+  const scopedSplit=calculate(balances,splitData.transactions,'b')
+  assert.equal(scopedSplit.fundingNeedsReview,false,'global proof remains valid when selecting only the destination account')
+  const pendingContribution=calculate(balances,transfer.map(t=>t.id==='in'?{...t,description:'TRANSFER awaiting counterpart'}:t),'all')
+  assert.equal(pendingContribution.fundingNeedsReview,true,'a transfer-like contribution without reference proof still requires a decision')
   const noDoubleSubtract = statementHistory(balances, accounts, 'all').map((r) => ({ ...r, deposits: 3000, statements: r.statements.map((s) => ({ ...s, source: 'Automatic snapshot' as const, deposits: s.accountMask === '2222' ? 3000 : 0, withdrawals: 0 })) }))
   const snapshotTransfers = equityGrowth(noDoubleSubtract, classifiedTransfers, accounts, '', '2026-09-22')
   assert.equal(snapshotTransfers.value, 1000, 'snapshot already excludes Transfer cash from deposits; do not subtract it twice')
   assert.equal(snapshotTransfers.internalDeposits, 0)
   const bill = calculate(balances, transfer.map((t) => t.id === 'out' ? { ...t, type: 'Bill Payment' as const } : t), 'all')
   assert.equal(bill.internalDeposits, 0, 'bill payment matching a deposit amount is not transfer evidence')
-  assert.equal(bill.value, -4000)
+  assert.equal(bill.value, null,'transfer-like deposit remains unresolved when its proposed partner is a bill')
+  assert.equal(bill.provisionalValue,-4000)
   const ambiguous = calculate(balances, [...transfer, { ...transfer[1], id: 'another-deposit' }], 'all')
   assert.equal(ambiguous.value, null)
   assert.equal(ambiguous.transferMatches.length, 0, 'one withdrawal cannot choose arbitrarily between identical deposits')
@@ -150,7 +162,7 @@ console.log('income performance tests passed')
   const reviewBalances = balances.map((s) => s.accountMask === '2222' ? { ...s, deposits: 13000 } : s)
   assert.equal(calculate(reviewBalances, reviewData.transactions, 'all').value, null)
   assert.equal(saveFundingReview(reviewData, 'in', 'internal', 'out', 'pair-one'), true)
-  assert.equal(calculate(reviewBalances, reviewData.transactions, 'all').fundingNeedsReview, false)
+  assert.equal(calculate(reviewBalances, reviewData.transactions, 'all').fundingNeedsReview, true,'the additional transfer-like deposit still needs its own decision')
   assert.equal(calculate(reviewBalances, reviewData.transactions, 'all').internalDeposits, 5000)
   assert.equal(calculate(balances, reviewData.transactions, 'all').value, null, 'confirming a pair cannot dismiss a deposit mismatch')
   const durable = cleanTransactionOverrides(JSON.parse(JSON.stringify(reviewData.transactionOverrides)))
@@ -241,7 +253,9 @@ close(incomeAndRealizedGains([txn('Dividend', 12, '2020-01-01')], '', '2026-06-3
     t('w3', 'a', '2026-04-20', 'Withdrawal', -300), t('d3', 'b', '2026-05-15', 'Contribution', 300), // too far apart
     t('w4', 'a', '2026-04-22', 'Withdrawal', -500), t('d4', 'a', '2026-04-22', 'Contribution', 500), // same account: not a transfer between accounts
   ]
-  const ids = internalTransferIds(pool)
+  assert.equal(internalTransferIds(pool).size,0,'amount/date alone do not prove a transfer')
+  const identified=pool.map(t=>t.id==='w1'||t.id==='d1'?{...t,description:'ACCOUNT TRANSFER REF CONFIRMED-123'}:t)
+  const ids = internalTransferIds(identified)
   assert.deepEqual([...ids].sort(), ['d1', 'w1'])
   console.log('internal transfer matching tests passed')
 }

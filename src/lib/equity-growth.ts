@@ -2,7 +2,7 @@ import { fundingLedger } from './funding-cleanup'
 import { brokerageDate, monthEndDate, previousMonth } from './balance-snapshots'
 import { coverageGap, statementAccount, type StatementMonth } from './statement-history'
 import type { Account, HistoricalBalance, StatementTransactions, Transaction } from './types'
-import { fundingTransfers, isFundingJournal as journal } from './funding-review'
+import { fundingTransfers, isFundingJournal as journal, type FundingGroup, unresolvedFunding } from './funding-review'
 
 export interface EquityGrowth {
   totalGrowth: number | null
@@ -22,6 +22,7 @@ export interface EquityGrowth {
   fundingNeedsReview: boolean
   provisionalValue: number | null
   funding: FundingAudit[]
+  transferGroups: FundingGroup[]
   transferMatches: { incoming: Transaction; outgoing: Transaction }[]
   notes: string[]
   months: { month: string; deposits: number; internalDeposits: number; value: number; totalGrowth: number }[]
@@ -53,7 +54,7 @@ export function equityGrowth(rows: StatementMonth[], transactions: Transaction[]
   // can contain a UTC timestamp; convert those instead of truncating them.
   const endDate = (row: Pick<HistoricalBalance, 'asOf' | 'month'>) => !row.asOf ? monthEndDate(row.month)
     : /^\d{4}-\d{2}-\d{2}$/.test(row.asOf) ? row.asOf : brokerageDate(row.asOf)
-  const result: EquityGrowth = { totalGrowth: null, balanceEstimated: false, value: null, reason: '', from: first ? `${first.month}-01` : '', to: last ? endDate(last) : '', beginning: first?.openingEquity ?? 0, ending: last?.closingEquity ?? 0, deposits: 0, internalDeposits: 0, outsideContributions: 0, estimated: false, balancesAvailable: false, fundingNeedsReview: false, provisionalValue: null, funding: [], transferMatches: [], notes: [], months: [] }
+  const result: EquityGrowth = { totalGrowth: null, balanceEstimated: false, value: null, reason: '', from: first ? `${first.month}-01` : '', to: last ? endDate(last) : '', beginning: first?.openingEquity ?? 0, ending: last?.closingEquity ?? 0, deposits: 0, internalDeposits: 0, outsideContributions: 0, estimated: false, balancesAvailable: false, fundingNeedsReview: false, provisionalValue: null, funding: [], transferGroups: [], transferMatches: [], notes: [], months: [] }
   const unavailable = (reason: string) => ({ ...result, reason })
   if (!first || !last) return unavailable('Import statements or sync balances to establish equity and funding for this period.')
   for (let i = 0; i < window.length; i++) {
@@ -76,8 +77,12 @@ export function equityGrowth(rows: StatementMonth[], transactions: Transaction[]
   const txns = ledger.transactions.filter((t) => selectedAccounts.has(t.accountId) && t.date >= result.from && t.date <= result.to)
   // Match within the measured span: an in-flight transfer crossing an endpoint
   // cannot be removed safely from that endpoint's recorded equity.
-  const internal = fundingTransfers(txns)
+  const globalTransfers=fundingTransfers(ledger.transactions)
+  const selectedIds=new Set(txns.map(t=>t.id))
+  const selectedGroups=globalTransfers.groups.filter(g=>[...g.incoming,...g.outgoing].every(t=>selectedIds.has(t.id)))
+  const internal={...globalTransfers,groups:selectedGroups,ids:new Set(selectedGroups.flatMap(g=>[...g.incoming,...g.outgoing].map(t=>t.id))),pairs:selectedGroups.filter(g=>g.incoming.length===1&&g.outgoing.length===1).map(g=>({incoming:g.incoming[0],outgoing:g.outgoing[0]}))}
   result.transferMatches = internal.pairs
+  result.transferGroups = internal.groups
   for (const row of window) {
     let internalDeposits = 0
     for (const statement of row.statements) {
@@ -101,7 +106,7 @@ export function equityGrowth(rows: StatementMonth[], transactions: Transaction[]
       const matched = proposed <= statement.deposits + .01 ? proposed : 0
       if (monthly.some((t) => internal.invalid.has(t.id))) issues.push('A saved transfer pair is missing or changed. Include both accounts and dates, import the missing leg, or revise the saved decision.')
       if (monthly.some((t) => internal.ambiguous.has(t.id))) issues.push('Multiple equal cash movements could be transfer matches. Review these records.')
-      if (monthly.some((t) => t.type === 'Transfer' && !journal(t) && (t.amount !== 0 || t.units !== 0) && !internal.ids.has(t.id) && t.fundingReview?.kind !== 'external')) issues.push('Unmatched transfers need an outside-funding or internal-transfer classification.')
+      if (monthly.some((t) => unresolvedFunding(t,globalTransfers.ids))) issues.push('Unmatched transfers need an outside-funding or internal-transfer classification.')
       if (monthly.some((t) => t.type === 'Other' && (t.amount !== 0 || t.units !== 0))) issues.push('Unclassified activity may change outside funding.')
       result.funding.push({ accountId: account?.id ?? statement.accountMask, account: account?.name ?? `····${statement.accountMask}`, month: row.month, statementVerified: ledger.verifiedMonths.has(`${account?.id}|${row.month}`), deposits: statement.deposits, ledgerDeposits, withdrawals: -statement.withdrawals, ledgerWithdrawals, internalDeposits: matched, issues, transactions: monthly.filter((t) => (['Contribution', 'W-2', 'Loan', 'Withdrawal', 'Bill Payment', 'Transfer', 'Other'].includes(t.type) && !journal(t) && (t.amount !== 0 || t.units !== 0)) || t.fundingReview?.kind === 'internal') })
       internalDeposits += matched
@@ -116,9 +121,9 @@ export function equityGrowth(rows: StatementMonth[], transactions: Transaction[]
   result.fundingNeedsReview = result.funding.some((f) => f.issues.length > 0)
   result.value = result.fundingNeedsReview ? null : result.provisionalValue
   result.reason = result.fundingNeedsReview ? 'Outside contributions are not reconciled yet. Review the account-by-month funding details below before interpreting this as growth or decline.' : ''
-  result.estimated = snapshots || result.fundingNeedsReview || internal.pairs.length > 0
+  result.estimated = snapshots || result.fundingNeedsReview || internal.groups.length > 0
   if (ledger.verifiedMonths.size) result.notes.push(`Verified statement transaction details support funding for ${ledger.verifiedMonths.size} account-months. Extra saved API activity is not counted again in those months.`)
   if (snapshots) result.notes.push('Includes saved API balances and recorded cash flows; statements take precedence when imported.')
-  if (internal.pairs.some((p) => p.incoming.fundingReview?.kind !== 'internal')) result.notes.push('Automatic internal transfers are estimated from unique equal cash movements across selected accounts within four days. Confirm or correct matched pairs in the funding audit.')
+  if (internal.groups.some(g=>g.automatic)) result.notes.push('Automatic internal transfers use a shared broker reference and mutually unique cash legs. Confirm or correct them in Transfer review.')
   return result
 }

@@ -92,6 +92,7 @@ export function classifySchwabTransaction({
     return 'Dividend'
   if (/\bINTEREST\b/.test(text)) return 'Interest'
 
+  if(!/\bFEE\b/.test(raw)&&/\b(?:TRANSFER|TRF|INTERNAL MOVE)\b/.test(desc)&&/\b(?:WITH|LESS|INCLUDING|NET OF)\s+(?:A\s+)?FEES?\b/.test(desc))return 'Transfer'
   if (/FEE|COMMISSION|ADR (?:FEE|PASS[- ]?THRU)|SERVICE CHARGE/.test(text)) return 'Fee'
 
   const looksBill = /\b(PAYMENT|PMT|BILLPAY|BILL PAY|CARD|CREDIT CARD|LOAN|MORTGAGE|AUTOPAY|BEST EGG|ACH DEBIT|OVERDRAFT|INVESTOR CHECKING)\b/.test(desc)

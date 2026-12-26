@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.ledger.test.json","compilerOptions":{"outDir":"/tmp/simonfire-ledger-reconciliation-tests"},"include":["test-ledger-reconciliation.ts"]}

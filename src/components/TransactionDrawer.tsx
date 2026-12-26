@@ -23,6 +23,8 @@ import { Badge } from './ui'
 import clsx from 'clsx'
 import { spendingExclusionKey } from '../lib/spending'
 import { isTransactionAutoReviewed, isTransactionReviewed, isClosingSale } from '../lib/transaction-review'
+import { FundingDecision } from './FundingDecision'
+import { fundingTransfers, isFundingCash, isFundingJournal } from '../lib/funding-review'
 
 function Tile({
   icon,
@@ -156,7 +158,7 @@ export function TransactionDrawer({
   const detail = useMemo(() => {
     if (!txn) return null
     const account = data.accounts.find((a) => a.id === txn.accountId)
-    const summary = portfolioSummary(data.positions, data.accounts, 'all', data.transactions)
+    const summary = portfolioSummary(data.positions, data.accounts, txn.accountId, data.transactions)
     const holding = txn.symbol
       ? data.positions.find((p) => p.accountId === txn.accountId && p.symbol === txn.symbol)
       : undefined
@@ -169,6 +171,8 @@ export function TransactionDrawer({
   const spendingEligible = !!txn && txn.amount < 0 && ['Withdrawal', 'Bill Payment', 'Interest', 'Fee'].includes(txn.type)
   const exclusionKey = txn ? spendingExclusionKey(txn) : ''
   const excludedFromSpending = !!exclusionKey && (data.spendingExclusions ?? []).includes(exclusionKey)
+  const fundingEligible=!!txn&&(isFundingCash(txn)||isFundingJournal(txn))&&txn.amount!==0&&txn.units===0
+  const transfer=useMemo(()=>txn?fundingTransfers(data.transactions).groups.find(g=>[...g.incoming,...g.outgoing].some(t=>t.id===txn.id)):undefined,[data.transactions,txn])
 
   return createPortal(
     <>
@@ -228,11 +232,13 @@ export function TransactionDrawer({
               {txn.units !== 0 && <Tile icon={<BarChart3 size={13} />} label="Units" value={qty(txn.units)} />}
             </div>
             {isClosingSale(txn) && <RealizedPlEditor txn={txn} />}
+            {fundingEligible&&<div className="mt-4">{transfer&&<div className="mb-3 rounded-lg border border-border-soft p-3 text-xs text-muted"><strong className="text-ink">Confirmed account transfer</strong><p className="mt-1">{[...new Set(transfer.outgoing.map(t=>data.accounts.find(a=>a.id===t.accountId)?.name??t.accountId))].join(' + ')} → {[...new Set(transfer.incoming.map(t=>data.accounts.find(a=>a.id===t.accountId)?.name??t.accountId))].join(' + ')}</p><p className="mt-1">This account: {usd(txn.amount,{sign:true})} · all legs combined: {usd(-transfer.fee,{sign:true})}{transfer.fee?' (transfer fee)':''}</p></div>}<FundingDecision key={txn.id} transaction={txn}/></div>}
             {txn.statement && <div className="mt-4 rounded-lg border border-border-soft p-3 text-xs text-muted"><strong className="text-ink">Schwab PDF statement</strong><div className="mt-1">{txn.statement.fileName} · page {txn.statement.page}, row {txn.statement.row}</div><div className="mt-1">Settlement/process date: {txn.statement.date}</div></div>}
 
-            <div className="mb-3 mt-7 text-sm font-semibold text-muted">Snapshot Reference</div>
+            <div className="mb-3 mt-7 text-sm font-semibold text-muted">Latest account snapshot · {shortDate(data.lastSyncAt.slice(0,10))}</div>
+            <p className="mb-3 text-xs leading-5 text-faint">Latest synced values for this account. Historical cash and margin reconciliation is available in the ledger when saved balance observations cover the period.</p>
             <div className="grid grid-cols-2 gap-3">
-              <Tile icon={<BarChart3 size={13} />} label="GPV on Date" value={usd(detail.summary.gross, { cents: false })} />
+              <Tile icon={<BarChart3 size={13} />} label="Current Portfolio Value" value={usd(detail.summary.gross, { cents: false })} />
               <Tile icon={<Wallet size={13} />} label="Net Equity" value={usd(detail.summary.net, { cents: false })} />
               <Tile icon={<DollarSign size={13} />} label="Cash Balance" value={usd(detail.account?.cash ?? 0)} />
               {txn.symbol && <Tile icon={<BarChart3 size={13} />} label={`${txn.symbol} Qty`} value={qty(detail.qty)} />}

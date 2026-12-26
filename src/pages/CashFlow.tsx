@@ -124,7 +124,7 @@ export default function CashFlow() {
       </div>
 
       <div className="mt-4 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
-        <KpiCard label="Cash Withdrawals" value={usd(cf.cashWithdrawals)} sub="Included in Total Expenses" icon={<ArrowDownToLine size={20} />} tile="orange" />
+        <KpiCard label="Funding Withdrawals" value={usd(cf.cashWithdrawals)} sub="External cash movement · separate from expenses" icon={<ArrowDownToLine size={20} />} tile="orange" />
         <KpiCard label="Capital Deployed" value={usd(cf.capitalDeployed)} icon={<RefreshCcw size={20} />} tile="purple" info="Cash used to buy positions." />
         <KpiCard
           label="Net Operating"

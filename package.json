@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "test:allocation-research": "tsc -p scripts/tsconfig.allocation-research.test.json && node /tmp/simonfire-allocation-research-tests/scripts/test-allocation-research.js && node /tmp/simonfire-allocation-research-tests/scripts/test-allocation-research-api.js && node /tmp/simonfire-allocation-research-tests/scripts/test-holding-reference.js && tsc -p scripts/tsconfig.allocation-persistence.test.json && NODE_PATH=./node_modules node /tmp/simonfire-allocation-persistence-tests/scripts/test-allocation-persistence.js && NODE_PATH=./node_modules node /tmp/simonfire-allocation-persistence-tests/scripts/test-allocation-preferences.js && NODE_PATH=./node_modules node /tmp/simonfire-allocation-persistence-tests/scripts/test-allocation-save-api.js",
     "test:funding-cleanup": "tsc -p scripts/tsconfig.funding-cleanup.test.json && node /tmp/simonfire-funding-cleanup-tests/scripts/test-funding-cleanup.js",
     "test:statement-holdings": "tsc -p scripts/tsconfig.statement-holdings.test.json && node /tmp/simonfire-statement-holdings-tests/scripts/test-statement-holdings.js",
     "test:account-import": "tsc -p scripts/tsconfig.account-import.test.json && node /tmp/simonfire-account-import-tests/scripts/test-account-import.js",
@@ -26,6 +27,7 @@
     "test:sync-summary": "tsc -p scripts/tsconfig.sync-summary.test.json && node /tmp/simonfire-sync-summary-tests/scripts/test-sync-summary.js",
     "test:premium": "tsc -p scripts/tsconfig.premium.test.json && node /tmp/simonfire-premium-tests/scripts/test-premium-workflow.js",
     "test:twr": "tsc -p scripts/tsconfig.twr.test.json && node /tmp/simonfire-twr-tests/scripts/test-twr.js",
+    "test:transfer-fees": "tsc -p scripts/tsconfig.transfer-fees.test.json && node /tmp/simonfire-transfer-fee-tests/scripts/test-transfer-fee-performance.js",
     "preview": "vite preview",
     "test:income-performance": "tsc -p scripts/tsconfig.income-performance.test.json && node /tmp/simonfire-income-performance-tests/scripts/test-income-performance.js",
     "test:equity-bridge": "tsc -p scripts/tsconfig.equity-bridge.test.json && node /tmp/simonfire-equity-bridge-tests/scripts/test-equity-bridge.js",
@@ -49,7 +51,9 @@
     "test:insights": "tsc -p scripts/tsconfig.insights.test.json && node /tmp/simonfire-insights-tests/scripts/test-insights.js",
     "test:buckets": "tsc -p scripts/tsconfig.buckets.test.json && node /tmp/simonfire-buckets-tests/scripts/test-buckets.js",
     "test:trend-history": "tsc -p scripts/tsconfig.trend-history.test.json && node /tmp/simonfire-trend-history-tests/scripts/test-trend-history.js",
-    "test:ledger": "tsc -p scripts/tsconfig.ledger.test.json && node /tmp/simonfire-ledger-tests/scripts/test-ledger.js"
+    "test:ledger": "tsc -p scripts/tsconfig.ledger.test.json && node /tmp/simonfire-ledger-tests/scripts/test-ledger.js",
+    "test:ledger-reconciliation": "tsc -p scripts/tsconfig.ledger-reconciliation.test.json && node /tmp/simonfire-ledger-reconciliation-tests/scripts/test-ledger-reconciliation.js",
+    "test:ledger-pages": "node scripts/test-ledger-pages.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "^11.0.1",

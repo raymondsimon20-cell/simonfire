@@ -1,0 +1,10 @@
+/** Capability research checked 2026-10-15. These are documentation links, not
+ * endpoints for scraping missing or undated numbers into verified evidence. */
+export const ALLOCATION_DATA_SOURCES=[
+ {name:'Schwab market data',url:'https://developer.schwab.com/products/trader-api--individual/details/documentation/Market%20Data%20Production',capability:'The existing connection supports quotes and daily price history. Research fetches one equity / fund, then calculates SMA50/100/200 and price risk. Price candles do not establish reinvested total returns, issuer NAV, account DRIP or ticker maintenance.'},
+ {name:'Schwab API client reference',url:'https://schwab-py.readthedocs.io/en/latest/client.html',capability:'Documents quotes and price-history methods. No complete distribution ledger or account-specific ticker maintenance endpoint is established by this integration.'},
+ {name:'Cornerstone issuer NAV page',url:'https://cornerstonestrategicinvestmentfund.com/net-asset-value',capability:'Provides a NAV / market-price view, but the inspected public page had undated blank numeric fields. Enter a dated same-day issuer pair; the app does not invent or scrape missing values.'},
+ {name:'Roundhill QDTE',url:'https://www.roundhillinvestments.com/etf/qdte/',capability:'Issuer publishes weekly intended cadence and performance sections. Inspected dynamic numeric fields lacked usable dates; documented market-price total returns can be entered with exact 12/24-month periods.'},
+ {name:'Schwab maintenance risk disclosure',url:'https://www.schwab.com/margin/benefits-risks',capability:'House maintenance can change. A generic published minimum or account aggregate requirement is not evidence for a ticker. Supply the destination account’s dated broker requirement.'},
+ {name:'Schwab account agreement: DRIP',url:'https://www.schwab.com/legal/schwab-one-account-agreement',capability:'Broker reinvestment participation and pricing depend on account elections and eligibility. Issuer plan descriptions cannot verify those elections.'},
+] as const

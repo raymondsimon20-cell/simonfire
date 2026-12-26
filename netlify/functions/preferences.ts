@@ -1,3 +1,4 @@
+import {cleanAllocationRecords,validateAllocationRecords,mergeAllocationRecords,type AllocationRecords} from '../../src/lib/allocation-persistence'
 import { cleanFireModels, mergeFireModels, type FireSettings } from '../../src/lib/fire-model'
 import { mergeHistoricalBalances } from '../../src/lib/statement-history'
 import type { HistoricalBalance } from '../../src/lib/types'
@@ -9,7 +10,7 @@ import type { TransactionOverride } from '../../src/lib/types'
 import type { StatementTransactions } from '../../src/lib/types'
 import { mergeStatementTransactions } from '../../src/lib/statement-transactions'
 
-type SharedPreferences = {
+type SharedPreferences = Partial<AllocationRecords> & {
   statementTransactions?: StatementTransactions[]
   transactionOverrides?: Record<string, TransactionOverride>
   bucketOverrides?: Record<string, string>
@@ -149,32 +150,42 @@ function clean(input: any): SharedPreferences {
   }
 }
 
-export default async (request: Request) => {
+export interface PreferencesStorage {
+  get(key:string,options:{type:'json'}):Promise<any>
+  getWithMetadata(key:string,options:{type:'json'}):Promise<{data:any;etag?:string}|null>
+  setJSON(key:string,value:unknown,options:{onlyIfMatch:string}|{onlyIfNew:true}):Promise<{modified:boolean}>
+}
+export async function handlePreferences(request:Request,storage:PreferencesStorage=store()):Promise<Response> {
   if (request.method === 'GET') {
-    const preferences = await store().get(KEY, { type: 'json' }).catch(() => null)
-    return json({ ok: true, preferences })
+    try{const preferences=await storage.get(KEY,{type:'json'});return json({ok:true,preferences:preferences?{...preferences,...cleanAllocationRecords(preferences)}:null})}catch{return json({ok:false,error:'preferences_unavailable'},503)}
   }
   if (request.method === 'PUT') {
     const length = Number(request.headers.get('content-length') ?? 0)
     if (length > 5_000_000) return json({ ok: false, error: 'payload_too_large' }, 413)
-    const body = await request.json().catch(() => null)
-    if (!body || typeof body !== 'object') return json({ ok: false, error: 'invalid_body' }, 400)
-    const incoming = clean(body)
-    const storage = store()
+    const raw=await request.text().catch(()=>null)
+    if(raw&&new TextEncoder().encode(raw).length>5_000_000)return json({ok:false,error:'payload_too_large'},413)
+    let body:any;try{body=raw?JSON.parse(raw):null}catch{body=null}
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ ok: false, error: 'invalid_body' }, 400)
+    let incoming:SharedPreferences
+    try{incoming={...clean(body),...validateAllocationRecords(body)}}catch(e){return json({ok:false,error:e instanceof Error?e.message:'invalid_allocation_settings'},400)}
     // Older tabs and devices may submit stale preferences. Preserve per-row
     // decisions and use conditional writes so simultaneous saves cannot lose edits.
     for (let attempt = 0; attempt < 5; attempt++) {
       const existing = await storage.getWithMetadata(KEY, { type: 'json' })
       // Tabs from before open months existed omit the field; keep the saved value.
       const accountOpenMonths = 'accountOpenMonths' in body ? incoming.accountOpenMonths : existing?.data.accountOpenMonths ?? {}
-      const preferences = { ...incoming, incomePlan: incoming.incomePlan ? { ...incoming.incomePlan, fireModels: mergeFireModels(existing?.data.incomePlan?.fireModels, incoming.incomePlan.fireModels) } : existing?.data.incomePlan, accountOpenMonths, historicalBalances: mergeHistoricalBalances((existing?.data.historicalBalances??[]) as HistoricalBalance[], (incoming.historicalBalances??[]) as HistoricalBalance[], []), statementTransactions: mergeStatementTransactions(existing?.data.statementTransactions, incoming.statementTransactions), transactionOverrides: mergeTransactionOverrides(
+      let allocation:AllocationRecords
+      try{allocation=mergeAllocationRecords(existing?.data,incoming)}catch(e){return json({ok:false,error:e instanceof Error?e.message:'allocation_settings_limit'},400)}
+      const preferences = { ...incoming,...allocation, incomePlan: incoming.incomePlan ? { ...incoming.incomePlan, fireModels: mergeFireModels(existing?.data.incomePlan?.fireModels, incoming.incomePlan.fireModels) } : existing?.data.incomePlan, accountOpenMonths, historicalBalances: mergeHistoricalBalances((existing?.data.historicalBalances??[]) as HistoricalBalance[], (incoming.historicalBalances??[]) as HistoricalBalance[], []), statementTransactions: mergeStatementTransactions(existing?.data.statementTransactions, incoming.statementTransactions), transactionOverrides: mergeTransactionOverrides(
         cleanTransactionOverrides(existing?.data.transactionOverrides), incoming.transactionOverrides,
       ) }
       if (existing && !existing.etag) return json({ ok: false, error: 'missing_etag' }, 503)
-      const result = await storage.setJSON(KEY, preferences, existing ? { onlyIfMatch: existing.etag } : { onlyIfNew: true })
+      const result = await storage.setJSON(KEY, preferences, existing ? { onlyIfMatch: existing.etag! } : { onlyIfNew: true })
       if (result.modified) return json({ ok: true, preferences })
     }
     return json({ ok: false, error: 'write_conflict' }, 409)
   }
   return json({ ok: false, error: 'method_not_allowed' }, 405)
 }
+
+export default (request:Request)=>handlePreferences(request).catch(()=>json({ok:false,error:'preferences_unavailable'},503))

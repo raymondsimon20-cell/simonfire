@@ -1,7 +1,7 @@
 import type { Account, HistoricalBalance, MonthlyBalanceSnapshot, Transaction } from './types'
 import { automaticBalances, previousMonth } from './balance-snapshots'
 import { monthLabel } from './format'
-import { fundingTransfers } from './funding-review'
+import { fundingTransfers, isFundingJournal, isKnownBankFunding, transferFee, unresolvedFunding } from './funding-review'
 
 export function statementAccount(balance: Pick<HistoricalBalance, 'accountMask'>, accounts: Account[]) {
   const mask = balance.accountMask.replace(/\D/g, '')
@@ -203,16 +203,18 @@ export function internalTransferIds(pool: Transaction[], windowDays = 4) {
   return fundingTransfers(pool, windowDays).ids
 }
 
-export function flowContext(transactions: Transaction[]): FlowContext {
+export function flowContext(transactions: Transaction[], internal: ReadonlySet<string> = internalTransferIds(transactions)): FlowContext {
   const withheld = new Map<string, number>()
   const daily = new Map<string, number>()
-  const internal = internalTransferIds(transactions)
   for (const t of transactions) {
+    if (!Number.isFinite(t.amount) || isFundingJournal(t) || unresolvedFunding(t, internal)) continue
     if (t.type === 'Tax Withholding' && t.amount < 0) {
       withheld.set(t.date.slice(0, 7), (withheld.get(t.date.slice(0, 7)) ?? 0) - t.amount)
       daily.set(t.date, (daily.get(t.date) ?? 0) + t.amount)
-    } else if ((t.type === 'Contribution' || t.type === 'W-2' || t.type === 'Loan' || t.type === 'Withdrawal' || t.type === 'Bill Payment') && !internal.has(t.id)) {
-      daily.set(t.date, (daily.get(t.date) ?? 0) + t.amount)
+    } else if (t.type === 'Contribution' || t.type === 'W-2' || t.type === 'Loan' || t.type === 'Withdrawal' || t.type === 'Bill Payment' || t.type === 'Transfer' && (internal.has(t.id) || t.fundingReview?.kind === 'external' || isKnownBankFunding(t))) {
+      // Principal still crosses an account boundary, including on separate days;
+      // its embedded fee is a cost, not money withdrawn by the investor.
+      daily.set(t.date, (daily.get(t.date) ?? 0) + t.amount + transferFee(t, internal))
     }
   }
   return { withheld, daily }

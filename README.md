@@ -2,6 +2,12 @@
 
 SimonFIRE is a personal portfolio, income, and allocation tracker for Schwab accounts. It combines live brokerage data, imported accounting records, saved balance history, and review tools to explain portfolio equity, income, spending, and funding.
 
+## Ledger reading view
+
+The ledger opens with confirmed cash/margin journals and matched transfers between your accounts hidden. **Show internal movements** reveals them without changing cash totals; this preference survives refresh. Bank transfers, bills, margin interest, taxes and unmatched transfers remain visible. Unmatched transfers stay out of cash totals until reviewed; a generic journal description alone never hides a payment. Account matching uses the full history even when the ledger is filtered to one account or date range.
+
+Filters cover account, dates, category, symbol, amount, description and tags, with clear-all and removable filter chips. Monthly groups show inflows, outflows and net cash activity. Phones use readable transaction cards; desktops use a table with full descriptions. CSV export includes every matching visible record, including rows not yet loaded. Category cleanup and rules sit under a collapsed tools section.
+
 ## Allocation and signal evidence
 
 Allocation uses dated 50/100/200-day averages plus 1/3/6-month price momentum, average slopes, RSI and available volatility/drawdown evidence. Signals expose their score components, confidence and entry warnings. Incomplete, stale, future-dated, anomalous or extended signals cannot qualify for priority buys. Older snapshots still work with reduced confidence; sync adds the new history fields without another market-data request. These measures describe price history, excluding distributions.

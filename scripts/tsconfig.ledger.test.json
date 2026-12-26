@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.spending.test.json","compilerOptions":{"outDir":"/tmp/simonfire-ledger-tests"},"include":["test-ledger.ts"]}

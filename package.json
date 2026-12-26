@@ -48,7 +48,8 @@
     "test:schwab-sync": "tsc -p scripts/tsconfig.schwab-sync.test.json && node /tmp/simonfire-schwab-sync-tests/scripts/test-schwab-sync.js",
     "test:insights": "tsc -p scripts/tsconfig.insights.test.json && node /tmp/simonfire-insights-tests/scripts/test-insights.js",
     "test:buckets": "tsc -p scripts/tsconfig.buckets.test.json && node /tmp/simonfire-buckets-tests/scripts/test-buckets.js",
-    "test:trend-history": "tsc -p scripts/tsconfig.trend-history.test.json && node /tmp/simonfire-trend-history-tests/scripts/test-trend-history.js"
+    "test:trend-history": "tsc -p scripts/tsconfig.trend-history.test.json && node /tmp/simonfire-trend-history-tests/scripts/test-trend-history.js",
+    "test:ledger": "tsc -p scripts/tsconfig.ledger.test.json && node /tmp/simonfire-ledger-tests/scripts/test-ledger.js"
   },
   "dependencies": {
     "@netlify/blobs": "^11.0.1",

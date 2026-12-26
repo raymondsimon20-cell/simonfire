@@ -3,6 +3,7 @@ import { normTicker } from './plan'
 import { isClosingSale } from './transaction-review'
 import { internalTransferIds, statementBridgeValues, statementHistory, type StatementMonth } from './statement-history'
 import { brokerageDate } from './balance-snapshots'
+import {ledgerCashKind} from './ledger-view'
 
 // ---------- Position-level ----------
 export interface PosMetrics {
@@ -712,18 +713,25 @@ export interface LedgerKpis {
   capitalCount: number
   netCashMovement: number
   totalCount: number
+  cashActivityCount:number
+  internalCount:number
+  unresolvedCount:number
 }
 
-export function ledgerKpis(txns: Transaction[]): LedgerKpis {
+export function ledgerKpis(txns: Transaction[], internalIds:ReadonlySet<string>=new Set()): LedgerKpis {
   let totalInflows = 0
   let inflowCount = 0
   let totalExpenses = 0
   let expenseCount = 0
   let capitalDeployed = 0
   let capitalCount = 0
+  let internalCount=0,unresolvedCount=0
   for (const t of txns) {
-    if (t.type === 'Transfer') continue // internal transfer — not real cash movement
-    if (t.type === 'Buy') {
+    const kind=ledgerCashKind(t,internalIds)
+    if(kind==='internal'){internalCount++;continue}
+    if(kind==='unresolved'){unresolvedCount++;continue}
+    if(kind==='none')continue
+    if (kind === 'capital') {
       capitalDeployed += -t.amount
       capitalCount++
     } else if (t.amount > 0) {
@@ -743,6 +751,7 @@ export function ledgerKpis(txns: Transaction[]): LedgerKpis {
     capitalCount,
     netCashMovement: totalInflows - totalExpenses - capitalDeployed,
     totalCount: txns.length,
+    cashActivityCount:inflowCount+expenseCount+capitalCount,internalCount,unresolvedCount,
   }
 }
 
@@ -756,7 +765,7 @@ export interface LedgerMonth {
   rows: Transaction[]
 }
 
-export function groupByMonth(txns: Transaction[]): LedgerMonth[] {
+export function groupByMonth(txns: Transaction[],internalIds:ReadonlySet<string>=new Set()): LedgerMonth[] {
   const map = new Map<string, Transaction[]>()
   for (const t of txns) {
     const k = t.date.slice(0, 7)
@@ -765,15 +774,9 @@ export function groupByMonth(txns: Transaction[]): LedgerMonth[] {
   }
   const out: LedgerMonth[] = []
   for (const [ym, rows] of map) {
-    let inflows = 0
-    let expenses = 0
-    let deployed = 0
-    for (const t of rows) {
-      if (t.type === 'Transfer') continue // internal transfer — excluded from rollups
-      if (t.type === 'Buy') deployed += -t.amount
-      else if (t.amount > 0) inflows += t.amount
-      else if (t.amount < 0) expenses += -t.amount
-    }
+    rows.sort((a,b)=>b.date.localeCompare(a.date))
+    const summary=ledgerKpis(rows,internalIds)
+    const inflows=summary.totalInflows,expenses=summary.totalExpenses,deployed=summary.capitalDeployed
     out.push({
       ym,
       count: rows.length,

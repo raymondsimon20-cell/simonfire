@@ -5,38 +5,41 @@ import { allocationShortlistIsCurrent, buildAllocationEvidence, type AiHedgeCont
 import { SummaryMetric } from '../components/SummaryMetric'
 import { protectionContextKey } from '../lib/protection-context'
 import { useEffect, useMemo, useState } from 'react'
-import { Target, Wand2, Eraser, Calculator, Activity, TrendingDown, Copy, Check, ClipboardList, ShieldCheck, LoaderCircle, ListChecks, CircleAlert, Lock, Unlock, Scale, ShoppingCart, ChevronRight } from 'lucide-react'
+import { Target, Wand2, Eraser, Calculator, Activity, TrendingDown, Copy, Check, ClipboardList, ShieldCheck, LoaderCircle, ListChecks, CircleAlert, Scale, ShoppingCart, ChevronRight, BookOpen } from 'lucide-react'
 import { DEFAULT_INCOME_PLAN, useInternalTransferIds, useScoped, useStore } from '../lib/store'
 import { bucketOf, bucketStats, bucketClassification, BUCKETS, BUCKET_COLOR, type Bucket } from '../lib/buckets'
 import { normTicker } from '../lib/plan'
 import { buildInsights, SIGNAL_STYLE, ACTION_STYLE, type HoldingInsight } from '../lib/insights'
-import { usd, pct, intfmt } from '../lib/format'
+import { usd, pct } from '../lib/format'
 import { PageHeader, Button } from '../components/ui'
 import { Modal } from '../components/Modal'
 import { schwabOrderStatus, schwabPlaceOrder, schwabPreviewOrder, type EquityOrder } from '../lib/api'
 import { marginCapacity, type MarginCapacity } from '../lib/margin'
 import clsx from 'clsx'
-import type { Account, Position } from '../lib/types'
 import { dividendStats, portfolioSummary } from '../lib/calc'
 import { brokerageDate } from '../lib/balance-snapshots'
 import { allocationOrders, allocationProjection, allocationPriorityReason, allocationDestinationEligible, compareAllocationPriority, type AllocationHolding, type AllocationSizing } from '../lib/allocation-engine'
 import { contributionBudget } from '../lib/contribution-budget'
+import { AllocationMix } from '../components/AllocationMix'
+import { AllocationHoldings } from '../components/AllocationHoldings'
+import { RebalancePriorities } from '../components/RebalancePriorities'
+import { allocationBucketBudgets, balanceAllocationTargets, rankAllocationHoldings, allocationUsableBudget } from '../lib/allocation-engine'
 
 const roundWeights = (buckets: Record<Bucket, { weight: number }>): Record<string, number> => {
-  const out: Record<string, number> = {}
-  for (const b of BUCKETS) out[b] = +(buckets[b].weight * 100).toFixed(1)
-  return out
+  const weights=Object.fromEntries(BUCKETS.map(b=>[b,buckets[b].weight*100]))
+  return BUCKETS.some(b=>weights[b]>0)?balanceAllocationTargets(weights)!:weights
 }
+const EMPTY_TREND_WEIGHTS:Partial<Record<Bucket,number>>={}
 
 export default function Allocation() {
   const { positions, transactions, scope } = useScoped()
-  const { data, setTargetAlloc, setPositionBucket, setIncomePlan } = useStore()
+  const { data, setTargetAlloc, setPositionBucket, setIncomePlan, setScope } = useStore()
   const internalIds = useInternalTransferIds()
 
   const allocationPositions = useMemo(() => positions.filter((row) => !row.isOption && row.shares > 0), [positions])
   const stats = useMemo(() => bucketStats(allocationPositions, transactions), [allocationPositions, transactions])
   const { buckets, total, blendedYield } = stats
-  const [tab, setTab] = useState<'targets' | 'plan' | 'orders'>('targets')
+  const [tab, setTab] = useState<'targets' | 'plan' | 'orders' | 'holdings'>('targets')
   const cacheScope = `${data.source ?? 'sample'}:${scope}`
   const [savedShortlists, setSavedShortlists, shortlistSaveError] = useReviewCache<Record<string, { symbols: string[]; key: string; expiresAt: number }>>('simonfire.ai.allocation.shortlists.v1', {})
   const aiShortlist = savedShortlists[cacheScope] ?? null
@@ -48,7 +51,9 @@ export default function Allocation() {
   const [savedProtectionReviews] = useReviewCache<Record<string, { context: string; value: ProtectionAiEvidence }>>('simonfire.ai.allocation.protection-review.v1', {})
   const aiHedge = savedHedges[cacheScope] ?? null
   const [locked, setLocked] = useState<Set<Bucket>>(new Set())
+  const [targetError,setTargetError]=useState('')
   const [showAllHoldings, setShowAllHoldings] = useState(false)
+  const [trendEvidenceOpen,setTrendEvidenceOpen]=useState(false)
 
   const insights = useMemo(
     () => buildInsights(positions, data.insights?.bySymbol,{generatedAt:data.insights?.generatedAt,now:evidenceClock}),
@@ -77,39 +82,40 @@ export default function Allocation() {
   }, [allocationPositions, transactions, insights])
 
   // Target weights (persisted). Default to current allocation on first visit.
-  const target = data.targetAlloc ?? roundWeights(buckets)
+  const target = useMemo(()=>data.targetAlloc??roundWeights(buckets),[data.targetAlloc,buckets])
 
   const update = (next: Record<string, number>) => {
+    setTargetError('')
     setTargetAlloc(next)
   }
-  const setBucket = (b: Bucket, v: number) => { if (!locked.has(b)) update({ ...target, [b]: Math.max(0, Math.min(100, v)) }) }
-  const resetFromCurrent = () => update(roundWeights(buckets))
-  const clearAll = () => update({ Growth: 0, CEFs: 0, 'High Yield': 0, Leveraged: 0 })
+  const setBucket = (b: Bucket, v: number) => { if (Number.isFinite(v) && !locked.has(b)) update({ ...target, [b]: Math.max(0, Math.min(100, v)) }) }
+  const resetFromCurrent = () => {setLocked(new Set());update(roundWeights(buckets))}
+  const clearAll = () => {setLocked(new Set());update({ Growth: 0, CEFs: 0, 'High Yield': 0, Leveraged: 0 })}
   const normalizeTargets = () => {
-    const lockedTotal = BUCKETS.filter((b) => locked.has(b)).reduce((sum, b) => sum + (target[b] ?? 0), 0)
-    const open = BUCKETS.filter((b) => !locked.has(b))
-    const openTotal = open.reduce((sum, b) => sum + (target[b] ?? 0), 0)
-    const remaining = Math.max(0, 100 - lockedTotal)
-    const next = { ...target }
-    open.forEach((b) => { next[b] = openTotal ? ((target[b] ?? 0) / openTotal) * remaining : remaining / Math.max(open.length, 1) })
-    update(Object.fromEntries(BUCKETS.map((b) => [b, +Number(next[b] ?? 0).toFixed(1)])))
+    const next=balanceAllocationTargets(target,[...locked])
+    if(!next){setTargetError('Unlock a bucket or reduce locked targets before balancing to 100%.');return}
+    setTargetError('')
+    update(next)
   }
   const scenario = (name: 'income' | 'growth' | 'defensive' | 'current') => {
     if (name === 'current') return resetFromCurrent()
     const presets = name === 'income' ? { Growth: 20, CEFs: 30, 'High Yield': 45, Leveraged: 5 } : name === 'growth' ? { Growth: 65, CEFs: 15, 'High Yield': 15, Leveraged: 5 } : { Growth: 50, CEFs: 30, 'High Yield': 20, Leveraged: 0 }
+    setLocked(new Set())
     update(presets)
   }
 
   const targetTotal = BUCKETS.reduce((s, b) => s + (target[b] ?? 0), 0)
-  const balanced = Math.abs(targetTotal - 100) < 0.05
+  const balanced = BUCKETS.every(b=>Number.isFinite(target[b])&&target[b]>=0&&target[b]<=100) && Math.abs(targetTotal - 100) < 0.05
 
   const targetBlended = BUCKETS.reduce((s, b) => s + ((target[b] ?? 0) / 100) * buckets[b].yield, 0)
 
   // ---- Rebalance calculator ----
-  const [savedInputs, setSavedInputs, inputSaveError] = useReviewCache<Record<string, { contribution: number; mode: 'contribution' | 'rebalance'; wholeShares: boolean; account: string; maxPositionPct?:number }>>('simonfire.allocation.inputs.v1', {})
+  const [savedInputs, setSavedInputs, inputSaveError] = useReviewCache<Record<string, { contribution: number; mode: 'contribution' | 'rebalance'; wholeShares: boolean; account: string; maxPositionPct?:number;applyPriorityScores?:boolean;trendWeightByBucket?:Partial<Record<Bucket,number>> }>>('simonfire.allocation.inputs.v1', {})
   const savedInput = savedInputs[cacheScope]
   const maxPositionPct=savedInput?.maxPositionPct??20
   const setMaxPositionPct=(maxPositionPct:number)=>patchInput({maxPositionPct})
+  const applyPriorityScores=savedInput?.applyPriorityScores!==false
+  const trendWeightByBucket=savedInput?.trendWeightByBucket??EMPTY_TREND_WEIGHTS
   const requestedContribution = savedInput?.contribution ?? 2000
   const planMode = savedInput?.mode ?? 'contribution'
   const wholeShares = savedInput?.wholeShares ?? true
@@ -135,44 +141,23 @@ export default function Allocation() {
     data.positions.filter((row) => row.accountId === orderAccount).reduce((sum, row) => sum + row.shares * row.lastPrice, 0),
     data.transactions, brokerageDate(), data.spendingExclusions, internalIds), [selectedOrderAccount, orderAccount, data.positions, data.transactions, data.spendingExclusions, internalIds])
   const capacity = expenseReserveEnabled ? expenseBudget.reserved : expenseBudget.current
-  const contribution = expenseReserveEnabled ? Math.min(requestedContribution, capacity?.maxOrderSpend ?? 0) : requestedContribution
+  const contribution = allocationUsableBudget(requestedContribution,capacity?.maxOrderSpend??null)
   const spending = expenseBudget.spending
 
-  const plan = useMemo(() => {
-    const empty: Record<Bucket, number> = { Growth: 0, CEFs: 0, 'High Yield': 0, Leveraged: 0 }
-    if (!balanced) return empty
-    const newTotal = total + contribution
-    const desired = BUCKETS.map((b) => {
-      const targetValue = newTotal * ((target[b] ?? 0) / 100)
-      return { b, add: Math.max(0, targetValue - buckets[b].value) }
-    })
-    const sumDesired = desired.reduce((s, d) => s + d.add, 0)
-    const addByBucket: Record<Bucket, number> = empty
-    if (planMode === 'rebalance') {
-      for (const d of desired) addByBucket[d.b] = d.add
-      return addByBucket
-    }
-    if (sumDesired <= 0) {
-      // Already at/over target everywhere → split by target weight.
-      for (const b of BUCKETS) addByBucket[b] = contribution * ((target[b] ?? 0) / 100)
-    } else if (sumDesired >= contribution) {
-      for (const d of desired) addByBucket[d.b] = (d.add / sumDesired) * contribution
-    } else {
-      const leftover = contribution - sumDesired
-      for (const d of desired)
-        addByBucket[d.b] = d.add + leftover * ((target[d.b] ?? 0) / 100)
-    }
-    return addByBucket
-  }, [total, contribution, target, buckets, balanced, planMode])
+  const plan = useMemo(() => allocationBucketBudgets(
+    Object.fromEntries(BUCKETS.map(b=>[b,buckets[b].value])) as Record<Bucket,number>,
+    target,contribution,planMode,
+  ),[buckets,target,contribution,planMode])
 
   // Flatten the plan into a reviewable BUY order queue (one row per ticker).
   const savedProtectionReview = savedProtectionReviews[cacheScope]
   const protectionReview = savedProtectionReview?.context === protectionContextKey(scope, positions, data.accounts) ? savedProtectionReview.value : null
   const aiEvidence = useMemo(() => ({...buildAllocationEvidence(positions, data.insights, target, contribution, brokerageDate(), data.source ?? 'sample', aiHedge, { marginDebt: data.accounts.filter((a) => scope === 'all' || a.id === scope).reduce((sum, a) => sum + a.marginBalance, 0), netEquity: portfolioSummary(positions, data.accounts, scope, transactions).net }, evidenceClock), ...(protectionReview ? {protectionReview} : {})}), [protectionReview, positions, data.insights, target, contribution, data.source, aiHedge, scope, data.accounts, transactions, evidenceClock])
-  const aiPlanKey = JSON.stringify({ scope, positions, insightDate: data.insights?.generatedAt, target, contribution, sizing, maxPositionPct, planMode, wholeShares, orderAccount, expenseReserveEnabled, evidence: aiEvidence })
+  const aiPlanKey = JSON.stringify({ scope, positions, insightDate: data.insights?.generatedAt, target, contribution, sizing, maxPositionPct, applyPriorityScores, trendWeightByBucket, planMode, wholeShares, orderAccount, expenseReserveEnabled, evidence: aiEvidence })
   const shortlistCurrent = allocationShortlistIsCurrent(aiShortlist, aiPlanKey, evidenceClock)
-  const orderTickersByBucket=useMemo(()=>Object.fromEntries(BUCKETS.map(bucket=>[bucket,tickersByBucket[bucket].map(row=>{const source=positions.find(p=>normTicker(p.symbol)===normTicker(row.symbol));return {...row,allocationAllowed:!!source&&allocationDestinationEligible(source,bucket,orderAccount,positions,data.bucketOverrides)}})])) as Record<Bucket,AllocationHolding[]>,[tickersByBucket,positions,orderAccount,data.bucketOverrides])
-  const orderQueue=useMemo(()=>allocationOrders(plan,orderTickersByBucket,wholeShares,sizing,{maxHoldingWeightPct:maxPositionPct,allowedSymbols:shortlistCurrent?aiShortlist!.symbols:undefined}),[plan,orderTickersByBucket,wholeShares,sizing,maxPositionPct,shortlistCurrent,aiShortlist])
+  const destinationTickersByBucket=useMemo(()=>Object.fromEntries(BUCKETS.map(bucket=>[bucket,tickersByBucket[bucket].map(row=>{const source=positions.find(p=>normTicker(p.symbol)===normTicker(row.symbol));return {...row,allocationAllowed:!!source&&allocationDestinationEligible(source,bucket,orderAccount,positions,data.bucketOverrides)}})])) as Record<Bucket,AllocationHolding[]>,[tickersByBucket,positions,orderAccount,data.bucketOverrides])
+  const orderTickersByBucket=useMemo(()=>rankAllocationHoldings(destinationTickersByBucket,plan,maxPositionPct,trendWeightByBucket),[destinationTickersByBucket,plan,maxPositionPct,trendWeightByBucket])
+  const orderQueue=useMemo(()=>allocationOrders(plan,orderTickersByBucket,wholeShares,sizing,{maxHoldingWeightPct:maxPositionPct,applyPriorityScores,allowedSymbols:shortlistCurrent?aiShortlist!.symbols:undefined}),[plan,orderTickersByBucket,wholeShares,sizing,maxPositionPct,applyPriorityScores,shortlistCurrent,aiShortlist])
   const projection = useMemo(() => allocationProjection(tickersByBucket, orderQueue), [tickersByBucket, orderQueue])
   const sellPlan = useMemo(() => {
     if (planMode !== 'rebalance' || !balanced) return []
@@ -186,14 +171,13 @@ export default function Allocation() {
   const plannedSpend = orderQueue.reduce((sum, item) => sum + item.spend, 0)
   const contributionOverCapacity = !!capacity && plannedSpend > capacity.maxOrderSpend + 0.005
   const cashRemaining = Math.max(0, contribution - plannedSpend)
-  const classificationRows = positions.map((p) => ({ position: p, ...bucketClassification(p) }))
-  const fallbackCount = classificationRows.filter((r) => r.method === 'Growth fallback').length
+
 
 
 
   const selectedCapacity = capacities.find((row) => row.account.id === orderAccount)?.capacity
   const reserveNote = !expenseReserveEnabled ? 'No bill reserve.' : spending ? `${usd(spending.monthlyAverage)} held back for a month of bills.` : 'Needs a completed month of transactions to estimate bills.'
-  const tabs = [['targets', Target, 'Targets'], ['plan', Calculator, 'Buy plan'], ['orders', ShoppingCart, 'Orders']] as const
+  const tabs = [['targets', Target, 'Targets'], ['plan', Calculator, 'Buy plan'], ['orders', ShoppingCart, 'Orders'], ['holdings', BookOpen, 'Holdings guide']] as const
 
   return (
     <div>
@@ -208,8 +192,10 @@ export default function Allocation() {
         }
       />
 
+      <div className="mb-4 flex flex-wrap items-center gap-3 text-xs text-muted"><label className="flex min-w-0 items-center gap-2">Portfolio<select aria-label="Allocation account" value={scope} onChange={e=>setScope(e.target.value)} className="min-w-0 rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm"><option value="all">All accounts</option>{data.accounts.map(account=><option key={account.id} value={account.id}>{account.name}</option>)}</select></label><span className="min-w-0 flex-1 text-faint">Current long holdings at market value · cash, shorts and options excluded</span></div>
+
       <div className="mb-5 flex overflow-x-auto rounded-xl border border-border bg-surface/70 p-1">
-        {tabs.map(([key, Icon, label], i) => <button key={key} onClick={() => setTab(key)} className={clsx('flex min-w-max flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition-colors', tab === key ? 'bg-[#c7a96b]/15 text-[#e1c887]' : 'text-muted hover:bg-white/[0.03] hover:text-ink')}><span className="text-xs text-faint">{i + 1}</span><Icon size={15} />{label}{key === 'orders' && orderQueue.length > 0 && <span className="num rounded-md bg-white/[.06] px-1.5 text-xs">{orderQueue.length}</span>}</button>)}
+        {tabs.map(([key, Icon, label], i) => <button key={key} onClick={() => setTab(key)} className={clsx('flex min-w-max flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition-colors', tab === key ? 'bg-[#c7a96b]/15 text-[#e1c887]' : 'text-muted hover:bg-white/[0.03] hover:text-ink')}>{key!=='holdings'&&<span className="text-xs text-faint">{i + 1}</span>}<Icon size={15} />{label}{key === 'orders' && orderQueue.length > 0 && <span className="num rounded-md bg-white/[.06] px-1.5 text-xs">{orderQueue.length}</span>}</button>)}
       </div>
 
       {(shortlistSaveError || inputSaveError) && <p role="alert" className="mb-4 text-xs text-neg">This browser could not save allocation settings. Keep the page open and check browser storage.</p>}
@@ -218,7 +204,7 @@ export default function Allocation() {
       <div className="card p-5">
         <div className="grid grid-cols-2 gap-5 lg:grid-cols-4">
           <SummaryMetric label="Portfolio" value={usd(total, { cents: false })} />
-          <SummaryMetric label="Largest drift" value={!largestDrift || Math.abs(largestDrift.drift) < .05 ? 'On target' : `${largestDrift.bucket} ${largestDrift.drift > 0 ? '+' : ''}${largestDrift.drift.toFixed(1)}%`} tone={largestDrift && Math.abs(largestDrift.drift) > 2 ? 'warn' : undefined} />
+          <SummaryMetric label="Largest drift" value={!largestDrift || Math.abs(largestDrift.drift) < .05 ? 'On target' : `${largestDrift.bucket} ${largestDrift.drift > 0 ? '+' : ''}${largestDrift.drift.toFixed(1)} pp`} tone={largestDrift && Math.abs(largestDrift.drift) > 2 ? 'warn' : undefined} />
           <SummaryMetric label="Yield now → at target" value={`${pct(blendedYield * 100)} → ${pct(targetBlended * 100)}`} />
           <SummaryMetric label="Income impact / yr" value={usd(annualIncomeDelta, { sign: true })} tone={annualIncomeDelta >= 0 ? 'positive' : 'warn'} />
         </div>
@@ -235,53 +221,30 @@ export default function Allocation() {
           {!balanced && <Button onClick={normalizeTargets}><Scale size={14} /> Make 100%</Button>}
           <span className={clsx('num rounded-md px-2 py-1 text-sm font-semibold', balanced ? 'bg-pos/10 text-pos' : 'bg-[#38240f] text-[#f0a94a]')}>{targetTotal.toFixed(1)}%</span>
         </div>
-        <div className="space-y-2">
-          {BUCKETS.map((b) => {
-            const s = buckets[b]
-            const drift = s.weight * 100 - (target[b] ?? 0)
-            const hold = Math.abs(drift) < .5
-            return (
-              <div key={b} className="flex flex-wrap items-center gap-4 rounded-xl border border-border-soft bg-surface-2/40 p-3">
-                <span className="h-3 w-3 shrink-0 rounded-sm" style={{ background: BUCKET_COLOR[b] }} />
-                <div className="min-w-[140px]">
-                  <div className="font-semibold">{b}</div>
-                  <div className="text-xs text-faint">{usd(s.value, { cents: false })} · {intfmt(s.count)} holdings</div>
-                </div>
-                <div className="w-16 text-right text-xs"><div className="text-faint">Now</div><div className="num font-semibold">{pct(s.weight * 100)}</div></div>
-                <span className={clsx('w-28 rounded-md px-2 py-1 text-center text-xs font-medium', hold ? 'bg-white/[.04] text-faint' : drift > 0 ? 'bg-neg/10 text-neg' : 'bg-pos/10 text-pos')}>{hold ? 'On target' : drift > 0 ? `Over ${drift.toFixed(1)}%` : `Under ${Math.abs(drift).toFixed(1)}%`}</span>
-                <div className="ml-auto flex items-center gap-2">
-                  <button onClick={() => setLocked((prev) => { const next = new Set(prev); if (next.has(b)) next.delete(b); else next.add(b); return next })} className={clsx('grid h-8 w-8 place-items-center rounded-lg border', locked.has(b) ? 'border-[#c7a96b]/40 bg-[#c7a96b]/10 text-[#d8bd7a]' : 'border-border text-faint')} title={locked.has(b) ? 'Unlock target' : 'Lock target'}>{locked.has(b) ? <Lock size={13} /> : <Unlock size={13} />}</button>
-                  <input type="range" min={0} max={100} step={0.5} value={target[b] ?? 0} onChange={(e) => setBucket(b, +e.target.value)} disabled={locked.has(b)} className="w-36" style={{ accentColor: BUCKET_COLOR[b] }} aria-label={`${b} target`} />
-                  <div className="flex items-center rounded-lg border border-border bg-surface px-2">
-                    <input type="number" min={0} max={100} step={0.5} value={target[b] ?? 0} onChange={(e) => setBucket(b, +e.target.value)} disabled={locked.has(b)} className="w-14 bg-transparent py-1.5 text-right text-sm outline-none" />
-                    <span className="text-xs text-faint">%</span>
-                  </div>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-        <FallbackCorrections rows={classificationRows.filter((r) => r.method === 'Growth fallback')} accounts={data.accounts} onSetBucket={setPositionBucket} />
+        <AllocationMix buckets={buckets} target={target} locked={locked} onChange={setBucket} onInspect={()=>setTab('holdings')} onLock={b=>setLocked(prev=>{const next=new Set(prev);if(next.has(b))next.delete(b);else next.add(b);return next})}/>
+        {targetError&&<p role="alert" className="mt-3 text-xs text-neg">{targetError}</p>}
         <div className="mt-4 flex justify-end"><Button variant="primary" onClick={() => setTab('plan')} disabled={!balanced}>Next: plan buys <ChevronRight size={14} /></Button></div>
       </div>
 
-      <details className="card mt-4 p-0">
-        <summary className="flex cursor-pointer list-none items-center gap-2 p-5 text-sm font-semibold"><ListChecks size={16} className="text-brand" />Holding details · bucket assignments and trend signals<ChevronRight size={16} className="ml-auto text-faint" /></summary>
-        <div className="space-y-4 border-t border-border-soft p-4">
-          <ClassificationReview rows={classificationRows} fallbackCount={fallbackCount} onSetBucket={setPositionBucket} accounts={data.accounts} />
-          <RebalanceInsights insights={insights} accName={(id) => data.accounts.find((a) => a.id === id)?.name ?? id} hasData={!!data.insights} />
-        </div>
-      </details>
+      <div className="card mt-4 p-4 sm:p-5">
+        <div className="flex flex-wrap items-end gap-3"><div className="min-w-0 flex-1"><h3 className="font-semibold">Where your next dollars go</h3><p className="mt-1 text-xs text-muted">{planMode==='rebalance'?'Rebalance preview: proposed trims must fund any buys above your contribution.':'Add-money preview: fill underweight buckets using the current account limits.'}</p></div><label className="text-xs text-muted">Amount to invest<div className="mt-1 flex items-center rounded-lg border border-border bg-surface-2 px-3"><span>$</span><input aria-label="Next contribution" type="number" min={0} step={100} value={requestedContribution} onChange={e=>{const value=Number(e.target.value);if(Number.isFinite(value))setContribution(Math.max(0,value))}} className="num w-28 bg-transparent py-2 pl-2 text-sm outline-none"/></div></label></div>
+        <div className="mt-3 flex flex-wrap items-center gap-3 text-xs text-faint"><label className="flex min-w-0 items-center gap-2">Invest in<select aria-label="Preview investment account" value={orderAccount} onChange={e=>setOrderAccount(e.target.value)} disabled={eligibleOrderAccounts.length<2} className="min-w-0 rounded-lg border border-border bg-surface-2 p-2 text-xs text-ink">{eligibleOrderAccounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label><span>{usd(contribution)} usable · {reserveNote}</span></div>
+        {!balanced?<p className="mt-3 text-xs text-brand">Targets must total 100% to build a buy plan.</p>:<div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-4">{BUCKETS.map(b=>{const assigned=projection.byBucket[b].spend;const after=projection.valueAfter?((buckets[b].value+assigned)/projection.valueAfter)*100:0;return <div key={b} className="rounded-lg border border-border-soft p-3"><div className="flex items-center gap-2 text-xs"><span className="h-2 w-2 rounded-sm" style={{background:BUCKET_COLOR[b]}}/>{b}<strong className="num ml-auto text-pos">{usd(assigned,{cents:false})}</strong></div><div className="mt-2 text-xs text-faint">{pct(buckets[b].weight*100)} → {pct(after)} after buys</div>{plan[b]>assigned+.5&&<p className="mt-1 text-[11px] text-brand">{usd(plan[b]-assigned,{cents:false})} awaiting eligible buys</p>}</div>})}</div>}
+        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-border-soft pt-3 text-xs"><span className="text-muted">{orderQueue.length} proposed buys · {usd(plannedSpend)} assigned · {usd(cashRemaining)} unassigned</span><Button className="ml-auto" variant="primary" onClick={()=>setTab('plan')} disabled={!balanced}>Review buy plan <ChevronRight size={14}/></Button></div>
+      </div>
       </>}
+
+      {tab==='holdings'&&<><AllocationHoldings positions={positions} accounts={data.accounts} onSetBucket={setPositionBucket}/><details className="card mt-4 p-0" onToggle={e=>setTrendEvidenceOpen(e.currentTarget.open)}><summary className="cursor-pointer p-4 text-sm font-semibold">Trend signals & evidence</summary>{trendEvidenceOpen&&<div className="border-t border-border-soft p-4"><RebalanceInsights insights={insights} accName={id=>data.accounts.find(a=>a.id===id)?.name??id} hasData={!!data.insights}/></div>}</details></>}
 
       {tab === 'plan' && <>
       {!balanced && <div className="mb-4 rounded-xl border border-[#5a3a16] bg-[#38240f]/70 p-3 text-sm text-[#e7c88f]">Targets add up to {targetTotal.toFixed(1)}%. <button className="font-semibold underline" onClick={() => setTab('targets')}>Fix targets</button> to see a plan.</div>}
       <div className="card p-5">
+        <h3 className="mb-4 text-lg font-semibold">Rebalance calculator</h3>
         <div className="flex flex-wrap items-end gap-4">
           <label className="text-xs text-muted">Amount to invest
             <div className="mt-1 flex items-center rounded-lg border border-border bg-surface-2 px-3">
               <span className="text-faint">$</span>
-              <input aria-label="Investment budget" type="number" min={0} step={100} value={requestedContribution} onChange={(e) => setContribution(Math.max(0, +e.target.value))} className="num w-28 bg-transparent py-2 pl-1 text-sm text-ink outline-none" />
+              <input aria-label="Investment budget" type="number" min={0} step={100} value={requestedContribution} onChange={e=>{const value=Number(e.target.value);if(Number.isFinite(value))setContribution(Math.max(0,value))}} className="num w-28 bg-transparent py-2 pl-1 text-sm text-ink outline-none" />
               {selectedCapacity && !selectedCapacity.alreadyOverLimit && <button onClick={() => setContribution(Math.floor(selectedCapacity.maxOrderSpend * 100) / 100)} className="ml-1 text-xs font-semibold text-brand">Max</button>}
             </div>
           </label>
@@ -297,7 +260,7 @@ export default function Allocation() {
             </div>
           </div>
           <label className="text-xs text-muted">Pick buys by
-            <select aria-label="Purchase sizing" value={sizing} onChange={(event) => setSizing(event.target.value as AllocationSizing)} className="mt-1 block rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-ink"><option value="priority">Stronger trends first</option><option value="gaps">Fill holding gaps</option><option value="trend">Fill gaps + trend tilt</option><option value="equal">Equal dollars</option></select>
+            <select aria-label="Purchase sizing" value={sizing} onChange={(event) => setSizing(event.target.value as AllocationSizing)} className="mt-1 block rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-ink"><option value="priority">Healthy trends + priority scores</option><option value="gaps">Fill holding gaps</option><option value="trend">Fill gaps + trend tilt</option><option value="equal">Equal dollars</option></select>
           </label>
           <div className="text-xs text-muted">Shares
             <div className="mt-1 flex rounded-lg border border-border bg-surface-2 p-0.5">
@@ -404,6 +367,7 @@ export default function Allocation() {
       </div>
 
         <label className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">Maximum value per ticker after buys<input aria-label="Maximum position weight percent" type="number" min={1} max={100} value={maxPositionPct} onChange={e=>{const value=Number(e.target.value);if(Number.isFinite(value))setMaxPositionPct(Math.min(100,Math.max(1,value)))}} className="w-20 rounded-lg border border-border bg-surface-2 p-2 text-ink"/>% · Existing positions above this limit receive no added dollars.</label>
+      <RebalancePriorities holdings={orderTickersByBucket} orders={orderQueue} insights={insights} sizing={sizing} applyScores={applyPriorityScores} onApplyScores={apply=>{patchInput({applyPriorityScores:apply});setSizing('priority')}} weights={trendWeightByBucket} onWeight={(bucket,value)=>patchInput({trendWeightByBucket:{...trendWeightByBucket,[bucket]:value}})}/>
       <AiAllocationReview cacheScope={cacheScope} evidence={aiEvidence} planKey={aiPlanKey} shortlistActive={shortlistCurrent} onClearShortlist={() => setAiShortlist(null)} onUseShortlist={(symbols, expectedKey, expiresAt) => { if (expectedKey !== aiPlanKey || expiresAt <= Date.now()) return; setAiShortlist({ symbols, key: aiPlanKey, expiresAt }) }}/>
       {aiShortlist && !shortlistCurrent && <p className="mb-4 text-xs text-muted">The earlier AI shortlist was cleared because the plan changed.</p>}
 
@@ -425,7 +389,7 @@ export default function Allocation() {
                 <div className="flex flex-wrap items-center gap-3 bg-surface-2/50 px-4 py-3">
                   <span className="h-3 w-3 rounded-sm" style={{ background: BUCKET_COLOR[b] }} />
                   <span className="font-semibold">{b}</span>
-                  <span className="text-xs text-faint">{pct(nowW)} → {pct(tgtW)}</span>
+                  <span className="text-xs text-faint">{pct(nowW)} → {pct(projection.valueAfter?(buckets[b].value+projection.byBucket[b].spend)/projection.valueAfter*100:0)} after buys · target {pct(tgtW)}</span>
                   <span className={clsx('num ml-auto text-sm font-semibold', add > 0.5 ? 'text-pos' : 'text-faint')}>
                     {add > 0.5 ? `+${usd(add)}` : 'On target'}
                   </span>
@@ -479,12 +443,12 @@ export default function Allocation() {
       <details className="mt-4 rounded-xl border border-border-soft p-4 text-xs text-faint">
         <summary className="cursor-pointer font-semibold text-muted">How this plan works</summary>
 
-        <div className="mt-3 space-y-2 leading-5"><p>Your bucket targets allocate the budget first. {sizing === 'priority' ? 'Eligible strong or healthy trends receive money in score order, capped at both their holding gap and your position-size limit.' : sizing === 'gaps' ? 'Money fills gaps toward an equal share within each bucket.' : sizing === 'trend' ? 'Money fills holding gaps with a modest trend tilt, without exceeding those gaps.' : 'Each holding in a bucket receives an equal dollar budget.'}</p><p>{usd(plannedSpend)} assigned across {orderQueue.length} buys. {usd(cashRemaining)} remains unassigned because of prices, rounding, eligibility, or target limits.</p><p>Signals combine all three moving averages with momentum, slope and available risk data. History must be no more than seven days old; incomplete or extended signals and unreviewed bucket fallbacks pause priority buys. They measure price trends and exclude distributions. Broker preview validates the actual order.</p></div>
+        <div className="mt-3 space-y-2 leading-5"><p>Your bucket targets allocate the budget first. {sizing === 'priority' ? 'Eligible strong or healthy trends receive money in weighted priority order, capped at both their holding gap and your position-size limit.' : sizing === 'gaps' ? 'Money fills gaps toward an equal share within each bucket.' : sizing === 'trend' ? 'Money fills holding gaps with a modest trend tilt, without exceeding those gaps.' : 'Each holding in a bucket receives an equal dollar budget.'}</p><p>{usd(plannedSpend)} assigned across {orderQueue.length} buys. {usd(cashRemaining)} remains unassigned because of prices, rounding, eligibility, or target limits.</p><p>Signals combine all three moving averages with momentum, slope and available risk data. History must be no more than seven days old; incomplete or extended signals and unreviewed bucket fallbacks pause priority buys. They measure price trends and exclude distributions. Broker preview validates the actual order.</p></div>
         <p className="mt-2">
           {sizing !== 'equal' ? 'Buy budgets fill gaps toward an equal-weight mix within each bucket; larger holdings can receive no new dollars.' : 'Buy budgets are split evenly across each bucket’s holdings.'} Share quantities round down to stay within each budget. Projections include these buys only, before any proposed sales.
         </p>
         {sizing === 'trend' && <p className="mt-2">Trend scores tilt gap weights by up to ±20% in Growth and Leveraged, and ±5% in income buckets. Holdings stay capped at their target gaps. Missing, incomplete, or older-than-seven-day signals are neutral. Price trends do not include distributions.</p>}
-        {sizing === 'priority' && <p className="mt-2">Strong and healthy trends receive dollars in score order within each bucket. Ties share dollars by their size gaps. Each holding is capped at an equal share of its bucket’s value plus contribution. Neutral, caution, weak, missing, or older-than-seven-day signals receive no buys. Unused funds remain unallocated. This ranks price trends, not business quality or total return; distributions are not included in these signals.</p>}
+        {sizing === 'priority' && <p className="mt-2">Strong and healthy trends receive dollars in priority-score order within each bucket. The score combines your saved trend and catch-up weights. Ties share dollars by their size gaps. Each holding is capped at an equal share of its bucket’s value plus contribution. Neutral, caution, weak, missing, or older-than-seven-day signals receive no buys. Unused funds remain unallocated. This ranks price trends, not business quality or total return; distributions are not included in these signals.</p>}
       </details>
 
       <PlanReview contribution={contribution} account={selectedOrderAccount?.name ?? 'No account'} orderCount={orderQueue.length} plannedSpend={plannedSpend} cashRemaining={cashRemaining} yieldBefore={blendedYield} yieldAfter={projection.yieldAfter} capacity={capacity} overCapacity={contributionOverCapacity} onContinue={() => setTab('orders')} balanced={balanced} />
@@ -527,15 +491,6 @@ function PlanReview({ contribution, account, orderCount, plannedSpend, cashRemai
     {warnings.length > 0 && <div className="mt-4 rounded-xl border border-[#5a3a16] bg-[#38240f]/70 p-3 text-xs text-[#e7c88f]">{warnings.join(' ')}</div>}
     {onContinue && <div className="mt-4 flex justify-end"><Button variant="primary" onClick={onContinue} disabled={warnings.length > 0}>Review order queue</Button></div>}
   </div>
-}
-
-function ClassificationReview({rows,fallbackCount,accounts,onSetBucket}:{rows:Array<{position:Position}&ReturnType<typeof bucketClassification>>;fallbackCount:number;accounts:Account[];onSetBucket:(accountId:string,symbol:string,bucket:Bucket)=>void}) {
-  return <div className="card p-0"><div className="flex items-start gap-3 p-5"><ListChecks size={18} className="mt-0.5 text-brand"/><div><h3 className="font-semibold">Bucket assignments</h3><p className="mt-1 text-xs text-muted">Review the evidence and change any assignment. Your saved choices take priority after sync.</p></div><span className="ml-auto text-xs text-brand">{fallbackCount} need review</span></div><div className="max-h-[430px] overflow-auto"><table className="w-full min-w-[720px] text-sm"><thead><tr className="border-y border-border-soft text-left text-xs text-muted"><th className="px-5 py-2.5">Holding / account</th><th className="px-4 py-2.5">Bucket</th><th className="px-4 py-2.5">Confidence</th><th className="px-5 py-2.5">Why / risk context</th></tr></thead><tbody>{rows.map(r=><tr key={r.position.id} className="border-b border-border-soft"><td className="px-5 py-3"><strong>{r.position.symbol}</strong><div className="text-xs text-muted">{accounts.find(a=>a.id===r.position.accountId)?.name??r.position.accountId}</div></td><td className="px-4 py-3"><select aria-label={`Bucket for ${r.position.symbol} in ${r.position.accountId}`} value={r.confidence==='low'?'':r.bucket} onChange={e=>onSetBucket(r.position.accountId,r.position.symbol,e.target.value as Bucket)} className="rounded-lg border border-border bg-surface-2 p-2 text-xs">{r.confidence==='low'&&<option value="" disabled>Confirm bucket…</option>}{BUCKETS.map(bucket=><option key={bucket}>{bucket}</option>)}</select></td><td className="px-4 py-3 text-xs">{r.confidence}<div className="text-faint">{r.method}</div></td><td className="px-5 py-3 text-xs text-muted">{r.reason}{r.riskFlags.length>0&&<div className="mt-1 text-brand">{r.riskFlags.join(' · ')}</div>}</td></tr>)}</tbody></table></div></div>
-}
-
-function FallbackCorrections({ rows, accounts, onSetBucket }: { rows: Array<{ position: Position; bucket: Bucket }>; accounts: Account[]; onSetBucket: (accountId: string, symbol: string, bucket: Bucket) => void }) {
-  if (!rows.length) return null
-  return <details className="mt-4 rounded-xl border border-[#5a3a16] bg-[#38240f]/40"><summary className="flex cursor-pointer list-none items-center gap-2 p-3 text-sm text-[#e7c88f]"><CircleAlert size={15}/><span><strong>{rows.length} holding{rows.length === 1 ? '' : 's'}</strong> defaulted to Growth. Pick the right bucket.</span><ChevronRight size={15} className="ml-auto"/></summary><div className="space-y-2 border-t border-[#5a3a16] p-3">{rows.map(({ position }) => <div key={position.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-surface-2/40 px-3 py-2"><div className="min-w-[160px] flex-1"><span className="font-semibold">{position.symbol}</span><span className="ml-2 text-xs text-faint">{accounts.find((a) => a.id === position.accountId)?.name ?? position.accountId}</span></div>{BUCKETS.map((bucket) => <button key={bucket} onClick={() => onSetBucket(position.accountId, position.symbol, bucket)} className="rounded-md border px-2 py-1 text-xs font-medium hover:bg-white/[.04]" style={{ borderColor: `${BUCKET_COLOR[bucket]}35`, color: BUCKET_COLOR[bucket] }}>{bucket}</button>)}</div>)}</div></details>
 }
 
 function OrderQueue({
@@ -1157,7 +1112,7 @@ function RebalanceInsights({
               </thead>
               <tbody>
                 {insights.map((h) => (
-                  <tr key={h.accountId + h.symbol} className="border-b border-border-soft last:border-0 hover:bg-surface-2/40">
+                  <tr key={h.positionId} className="border-b border-border-soft last:border-0 hover:bg-surface-2/40">
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold">{h.symbol}</span>
@@ -1199,7 +1154,7 @@ function RebalanceInsights({
               </p>
               <div className="space-y-2">
                 {trims.map((h) => {
-                  const k = h.accountId + h.symbol
+                  const k = h.positionId
                   const ticket = `REVIEW ${h.symbol} (${accName(h.accountId)}): ${h.shares} shares held, value ${usd(h.value)}. ${h.note}`
                   return (
                     <div key={k} className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-surface px-3 py-2.5 text-sm">

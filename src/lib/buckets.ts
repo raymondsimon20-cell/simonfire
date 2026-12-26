@@ -5,6 +5,7 @@ import type { Position, Transaction } from './types'
 import { normTicker } from './plan'
 import { dividendStats, type DividendStats } from './calc'
 import { isAllocationBucket } from './position-buckets'
+import { HOLDING_REFERENCE, holdingReference } from './holding-reference'
 
 export type Bucket = 'Growth' | 'CEFs' | 'High Yield' | 'Leveraged'
 export const BUCKETS: Bucket[] = ['Growth', 'CEFs', 'High Yield', 'Leveraged']
@@ -41,8 +42,9 @@ add('High Yield', [
   'MRNY', 'JEPQ', 'JEPI', 'AIPI', 'FEPI', 'DIVO', 'KMLM', 'TSLY', 'ULTY', 'PLTW', 'NVW', 'AMDW',
   'MSTW', 'CHPY', 'GLDI', 'QDTY', 'BRKW', 'WDTE', 'GPTY', 'COIY', 'ULTP',
 ])
+for (const row of HOLDING_REFERENCE) MAP[normTicker(row.symbol)] = row.bucket
 
-export type BucketClassificationMethod = 'Manual override' | 'Shared ticker override' | 'Ticker map' | 'Name heuristic' | 'Underlying ticker' | 'Growth fallback'
+export type BucketClassificationMethod = 'Manual override' | 'Shared ticker override' | 'Holdings reference' | 'Ticker map' | 'Name heuristic' | 'Underlying ticker' | 'Growth fallback'
 export interface BucketClassification {
   bucket: Bucket
   method: BucketClassificationMethod
@@ -72,8 +74,9 @@ export function bucketClassification(p: Position): BucketClassification {
   // underlying. Inherit the underlying ticker; don't classify the option name.
   const key = normTicker(p.isOption ? p.underlying ?? '' : p.symbol)
   const signals = nameSignals(p.isOption ? '' : p.name || p.symbol)
+  const reference = holdingReference(key)
   const riskFlags: string[] = []
-  if ((MAP[key] === 'Leveraged' && key !== 'DOG') || signals.leveraged) riskFlags.push('leveraged')
+  if ((MAP[key] === 'Leveraged' && key !== 'DOG') || signals.leveraged || reference?.riskFlags?.includes('leveraged')) riskFlags.push('leveraged')
   if (INVERSE.has(key) || signals.inverse) riskFlags.push('inverse')
   if (OPTION_INCOME.has(key) || signals.coveredCall) riskFlags.push('covered-call')
   if (p.isOption) riskFlags.push(p.optionType==='Put'&&p.shares>0?'protection':'option exposure')
@@ -84,8 +87,8 @@ export function bucketClassification(p: Position): BucketClassification {
     confidence: 'high', reason: `${context}${p.allocationBucketSource === 'shared' ? 'Shared ticker choice' : 'Explicit account choice'} takes precedence over automatic classification.`, riskFlags,
   }
   if (MAP[key]) return {
-    bucket: MAP[key], method: p.isOption ? 'Underlying ticker' : 'Ticker map', confidence: 'high',
-    reason: `${context}${key} is in the explicit ${MAP[key]} ticker map.`, riskFlags,
+    bucket: MAP[key], method: p.isOption ? 'Underlying ticker' : reference ? 'Holdings reference' : 'Ticker map', confidence: 'high',
+    reason: reference ? `${context}${reference.role}. Assigned to ${MAP[key]} by the holdings reference.` : `${context}${key} is in the explicit ${MAP[key]} ticker map.`, riskFlags,
   }
   const bucket = signals.inverse || signals.leveraged ? 'Leveraged' : signals.income ? 'High Yield' : signals.cef ? 'CEFs' : 'Growth'
   const matched = signals.inverse ? 'inverse exposure' : signals.leveraged ? 'leveraged exposure' : signals.coveredCall ? 'covered-call / option-income strategy' : signals.income ? 'income strategy' : signals.cef ? 'closed-end fund / trust' : ''

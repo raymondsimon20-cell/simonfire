@@ -13,6 +13,7 @@ export type Signal = 'strong' | 'healthy' | 'neutral' | 'caution' | 'weak'
 export type Action = 'Add' | 'Hold' | 'Watch' | 'Trim'
 
 export interface HoldingInsight {
+  positionId: string
   symbol: string
   name: string
   accountId: string
@@ -86,7 +87,7 @@ export function holdingInsight(p:Position,snap:SmaSnapshot|undefined,context:Ins
   const buyEligible=complete&&fresh&&!stretched&&!snap.risk?.largeMoveWarning&&(signal==='strong'||signal==='healthy')
   if(stretched||snap.risk?.largeMoveWarning)action='Watch'
   const parts=[vs200!=null?`${vs200>=0?'above':'below'} 200-day (${fmtPct(vs200)})`:'200-day unavailable',trend==='up'?'Averages rising in order':trend==='down'?'Averages falling in order':'Mixed average alignment',finite(snap.momentum3m)?`3-month price return ${fmtPct(snap.momentum3m)}`:'Momentum needs next sync',...riskFlags]
-  return {symbol:p.symbol,name:p.name,accountId:p.accountId,shares:p.shares,price,value:p.shares*p.lastPrice,sma50,sma100,sma200,vs50,vs100,vs200,trend,aboveCount,available,signal,action,score,note:parts.join(' · '),fresh,confidence,buyEligible,riskFlags,momentum3m:finite(snap.momentum3m)?snap.momentum3m:null,momentum6m:finite(snap.momentum6m)?snap.momentum6m:null,scoreBreakdown:scoreBreakdown.map(r=>({...r,score:Math.round(r.score)}))}
+  return {positionId:p.id,symbol:p.symbol,name:p.name,accountId:p.accountId,shares:p.shares,price,value:p.shares*p.lastPrice,sma50,sma100,sma200,vs50,vs100,vs200,trend,aboveCount,available,signal,action,score,note:parts.join(' · '),fresh,confidence,buyEligible,riskFlags,momentum3m:finite(snap.momentum3m)?snap.momentum3m:null,momentum6m:finite(snap.momentum6m)?snap.momentum6m:null,scoreBreakdown:scoreBreakdown.map(r=>({...r,score:Math.round(r.score)}))}
 }
 
 function fmtPct(v: number) {

@@ -4,6 +4,23 @@ import type { Bucket } from '../src/lib/buckets'
 import { contributionBudget } from '../src/lib/contribution-budget'
 import { spendingExclusionKey } from '../src/lib/spending'
 import type { Account, Transaction, Position } from '../src/lib/types'
+import { balanceAllocationTargets, allocationBucketBudgets, rankAllocationHoldings, allocationUsableBudget } from '../src/lib/allocation-engine'
+
+const normalized=balanceAllocationTargets({Growth:1,CEFs:1,'High Yield':1,Leveraged:0})!
+assert.deepEqual(normalized,{Growth:33.4,CEFs:33.3,'High Yield':33.3,Leveraged:0})
+assert.deepEqual(balanceAllocationTargets({Growth:40,CEFs:30,'High Yield':30,Leveraged:30},['Growth']),{Growth:40,CEFs:20,'High Yield':20,Leveraged:20})
+assert.equal(balanceAllocationTargets({Growth:60,CEFs:60,'High Yield':0,Leveraged:0},['Growth','CEFs']),null,'never silently reduce locked targets')
+assert.equal(balanceAllocationTargets({Growth:20,CEFs:20,'High Yield':20,Leveraged:20},['Growth','CEFs','High Yield','Leveraged']),null)
+assert.deepEqual(balanceAllocationTargets({Growth:NaN,CEFs:Infinity,'High Yield':-5,Leveraged:0}),{Growth:25,CEFs:25,'High Yield':25,Leveraged:25})
+const values={Growth:800,CEFs:100,'High Yield':100,Leveraged:0}
+const mix={Growth:50,CEFs:25,'High Yield':25,Leveraged:0}
+assert.deepEqual(allocationBucketBudgets(values,mix,200,'contribution'),{Growth:0,CEFs:100,'High Yield':100,Leveraged:0},'next dollars fill underweight buckets without selling')
+assert.deepEqual(allocationBucketBudgets(values,mix,200,'rebalance'),{Growth:0,CEFs:200,'High Yield':200,Leveraged:0},'rebalance separately discloses buys needing trim proceeds')
+assert.deepEqual(allocationBucketBudgets(values,{...mix,Growth:49},200,'contribution'),{Growth:0,CEFs:0,'High Yield':0,Leveraged:0},'invalid targets cannot produce buys')
+assert.deepEqual(allocationBucketBudgets(values,mix,NaN,'contribution'),{Growth:0,CEFs:0,'High Yield':0,Leveraged:0})
+assert.equal(allocationUsableBudget(2000,100),100,'turning off bill reserves must not bypass account spend limits')
+assert.equal(allocationUsableBudget(2000,null),0,'unknown capacity cannot be called usable funding')
+assert.equal(allocationUsableBudget(NaN,100),0)
 
 const budgets = { Growth: 300, CEFs: 0, 'High Yield': 0, Leveraged: 0 }
 const row = (symbol: string, value: number, price = 10, trendScore?: number): AllocationHolding => ({ symbol, name: symbol, value, price, annualIncome: value * .04, trendScore, trendSignal: trendScore == null ? undefined : trendScore >= 80 ? 'strong' : trendScore > 0 ? 'healthy' : 'weak' })
@@ -31,6 +48,18 @@ assert.deepEqual(ties.map((r) => [r.symbol, r.spend]), [['A', 150], ['B', 150]])
 const smallBudget = allocationOrders({ ...budgets, Growth: 16 }, { ...holdings, Growth: [row('A', 500, 10, 100), row('B', 500, 10, 100), row('LOWER', 500, 1, 60), row('BIG', 2000, 10, 100)] }, true, 'priority')
 assert.deepEqual(smallBudget.map((r) => [r.symbol, r.spend]), [['A', 10], ['LOWER', 6]], 'affordable rounding leftovers stay with the strongest score first')
 assert.equal(allocationOrders(budgets, noSignals, true, 'priority').length, 0)
+const rankedHoldings={...holdings,Growth:[row('TREND',900,10,100),row('CATCHUP',100,10,60),row('ANCHOR',2000,10,-100)]}
+const trendRanked=rankAllocationHoldings(rankedHoldings,budgets,100,{Growth:100})
+assert.equal(allocationOrders(budgets,trendRanked,true,'priority')[0].symbol,'TREND')
+const catchupRanked=rankAllocationHoldings(rankedHoldings,budgets,100,{Growth:0})
+assert.equal(allocationOrders(budgets,catchupRanked,true,'priority')[0].symbol,'CATCHUP','catch-up weight changes actual buy priority')
+assert.ok(catchupRanked.Growth.every(r=>r.priorityScore!=null&&r.priorityScore>=0&&r.priorityScore<=100))
+const blockedRank=rankAllocationHoldings({...rankedHoldings,Growth:rankedHoldings.Growth.map(r=>({...r,trendEligible:false}))},budgets,100,{Growth:0})
+assert.equal(allocationOrders(budgets,blockedRank,true,'priority').length,0,'custom scores never bypass evidence or trend eligibility')
+const unweighted=allocationOrders(budgets,trendRanked,true,'priority',{applyPriorityScores:false})
+assert.deepEqual(unweighted.map(r=>[r.symbol,r.spend]),[['CATCHUP',250],['TREND',50]],'scores off splits dollars by eligible gaps rather than ranking')
+assert.deepEqual(unweighted.map(r=>r.symbol).sort(),['CATCHUP','TREND'],'turning scores off keeps healthy-trend filtering')
+assert.equal(allocationOrders(budgets,blockedRank,true,'priority',{applyPriorityScores:false}).length,0,'scores off cannot buy holdings blocked by stale evidence')
 assert.equal(allocationOrders(budgets, { ...holdings, Growth: [{ ...row('CAUTION', 500, 10, 20), trendSignal: 'caution' }] }, true, 'priority').length, 0, 'a positive score alone does not qualify a caution signal')
 const badPriorityQuote = allocationOrders(budgets, { ...holdings, Growth: [row('NOQUOTE', 500, 0, 100), row('VALID', 500, 10, 60)] }, true, 'priority')
 assert.deepEqual(badPriorityQuote.map((r) => [r.symbol, r.spend]), [['VALID', 150]])

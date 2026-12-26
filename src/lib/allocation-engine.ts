@@ -5,6 +5,38 @@ import {normTicker} from './plan'
 
 export type AllocationSizing = 'priority' | 'gaps' | 'equal' | 'trend'
 
+export function allocationUsableBudget(requested:number,limit:number|null):number {
+  return Number.isFinite(requested)&&Number.isFinite(limit)&&limit!=null?Math.max(0,Math.min(requested,limit)):0
+}
+
+/** Balance in tenths of a percent without changing locked buckets. */
+export function balanceAllocationTargets(input: Record<string, number>, locked: Bucket[] = []): Record<Bucket, number> | null {
+  const clean=(b:Bucket)=>Number.isFinite(input[b])?Math.min(100,Math.max(0,input[b])):0
+  const output=Object.fromEntries(BUCKETS.map(b=>[b,locked.includes(b)?Math.round(clean(b)*10):0])) as Record<Bucket,number>
+  const remaining=1000-BUCKETS.reduce((sum,b)=>sum+output[b],0)
+  const open=BUCKETS.filter(b=>!locked.includes(b))
+  if(remaining<0||!open.length&&remaining!==0)return null
+  const sum=open.reduce((s,b)=>s+clean(b),0)
+  const shares=open.map(b=>({b,quota:sum?remaining*clean(b)/sum:remaining/Math.max(1,open.length)}))
+  for(const row of shares)output[row.b]=Math.floor(row.quota)
+  let spare=1000-BUCKETS.reduce((s,b)=>s+output[b],0)
+  for(const row of [...shares].sort((a,b)=>(b.quota-Math.floor(b.quota))-(a.quota-Math.floor(a.quota)))) {
+    if(spare--<=0)break
+    output[row.b]++
+  }
+  return Object.fromEntries(BUCKETS.map(b=>[b,output[b]/10])) as Record<Bucket,number>
+}
+
+export function allocationBucketBudgets(values: Record<Bucket, number>, target: Record<string, number>, budget: number, mode:'contribution'|'rebalance'): Record<Bucket,number> {
+  const result={Growth:0,CEFs:0,'High Yield':0,Leveraged:0}
+  if(!Number.isFinite(budget)||budget<0||BUCKETS.some(b=>!Number.isFinite(target[b])||target[b]<0||target[b]>100)||Math.abs(BUCKETS.reduce((s,b)=>s+target[b],0)-100)>=.05)return result
+  const total=BUCKETS.reduce((s,b)=>s+(Number.isFinite(values[b])?Math.max(0,values[b]):0),0)
+  const gaps=BUCKETS.map(b=>({b,gap:Math.max(0,(total+budget)*target[b]/100-Math.max(0,values[b]||0))}))
+  const desired=gaps.reduce((s,row)=>s+row.gap,0)
+  for(const {b,gap} of gaps) result[b]=mode==='rebalance'?gap:desired>0?budget*gap/desired:budget*target[b]/100
+  return result
+}
+
 export interface AllocationHolding {
   symbol: string
   name: string
@@ -18,7 +50,32 @@ export interface AllocationHolding {
   trendConfidence?:'high'|'medium'|'low'
   classificationConfidence?:'high'|'medium'|'low'
   riskFlags?:string[]
+  priorityScore?:number
+  priorityGap?:number
+  priorityFactors?:{trend:number;catchUp:number;trendWeight:number}
 }
+
+/** Score only observed trend strength and a holding's room to its size target.
+ * Eligibility remains separate, so a high score cannot unblock stale evidence. */
+export function rankAllocationHoldings(holdings:Record<Bucket,AllocationHolding[]>,budgets:Record<Bucket,number>,maxWeight:number,trendWeights:Partial<Record<Bucket,number>>={}) {
+  const positive=(value:number)=>Number.isFinite(value)?Math.max(0,value):0
+  const total=BUCKETS.reduce((s,b)=>s+positive(budgets[b])+holdings[b].reduce((n,r)=>n+positive(r.value),0),0)
+  const cap=total*(Number.isFinite(maxWeight)?Math.max(1,Math.min(100,maxWeight)):20)/100
+  const globalValues=new Map<string,number>()
+  for(const r of BUCKETS.flatMap(b=>holdings[b]))globalValues.set(normTicker(r.symbol),(globalValues.get(normTicker(r.symbol))??0)+positive(r.value))
+  return Object.fromEntries(BUCKETS.map(b=>{
+    const target=holdings[b].length?(holdings[b].reduce((s,r)=>s+positive(r.value),0)+positive(budgets[b]))/holdings[b].length:0
+    const trendWeight=Number.isFinite(trendWeights[b])?Math.min(100,Math.max(0,trendWeights[b]!)):60
+    return [b,holdings[b].map(r=>{
+      const priorityGap=Math.max(0,Math.min(target-positive(r.value),cap-(globalValues.get(normTicker(r.symbol))??0)))
+      const trend=Number.isFinite(r.trendScore)?Math.min(100,Math.max(0,(r.trendScore!+100)/2)):0
+      const catchUp=target>0?Math.min(100,priorityGap/target*100):0
+      return {...r,priorityGap,priorityScore:Math.round((trend*trendWeight+catchUp*(100-trendWeight))/100),priorityFactors:{trend,catchUp,trendWeight}}
+    })]
+  })) as Record<Bucket,AllocationHolding[]>
+}
+
+const rankScore=(row:AllocationHolding)=>Number.isFinite(row.priorityScore)?row.priorityScore!:row.trendScore??-Infinity
 
 export function hasPriorityTrend(row: AllocationHolding) {
   return row.trendEligible!==false&&row.trendConfidence!=='low'&&row.classificationConfidence!=='low'&&Number.isFinite(row.trendScore) && (row.trendSignal === 'strong' || row.trendSignal === 'healthy')
@@ -26,7 +83,7 @@ export function hasPriorityTrend(row: AllocationHolding) {
 
 export function compareAllocationPriority(a: AllocationHolding, b: AllocationHolding) {
   return Number(hasPriorityTrend(b)) - Number(hasPriorityTrend(a))
-    || (b.trendScore ?? -Infinity) - (a.trendScore ?? -Infinity)
+    || rankScore(b) - rankScore(a)
     || a.symbol.localeCompare(b.symbol)
 }
 
@@ -38,7 +95,7 @@ export function allocationPriorityReason(row: AllocationHolding, gap: number) {
   if(row.trendEligible===false||row.trendConfidence==='low')return `Paused: ${row.riskFlags?.[0]??'signal evidence needs review'}`
   if (!Number.isFinite(row.trendScore) || !row.trendSignal) return 'Paused: fresh 50/100/200-day signals needed'
   if (!hasPriorityTrend(row)) return `Paused: ${row.trendSignal} trend`
-  return `${row.trendSignal === 'strong' ? 'Strong' : 'Healthy'} trend · score ${row.trendScore} · below target size`
+  return `${row.trendSignal === 'strong' ? 'Strong' : 'Healthy'} trend · ${row.priorityScore!=null?`priority ${row.priorityScore}/100 · `:''}trend score ${row.trendScore} · below target size`
 }
 
 export interface AllocationOrder extends AllocationHolding {
@@ -55,7 +112,7 @@ export function allocationOrders(
   holdings: Record<Bucket, AllocationHolding[]>,
   wholeShares: boolean,
   sizing: AllocationSizing = 'gaps',
-  policy:{maxHoldingWeightPct?:number;allowedSymbols?:string[]}={},
+  policy:{maxHoldingWeightPct?:number;allowedSymbols?:string[];applyPriorityScores?:boolean}={},
 ): AllocationOrder[] {
   const orders: AllocationOrder[] = []
   const portfolioValue=BUCKETS.flatMap(bucket=>holdings[bucket]).reduce((sum,row)=>sum+(Number.isFinite(row.value)?Math.max(0,row.value):0),0)+BUCKETS.reduce((sum,bucket)=>sum+(Number.isFinite(budgets[bucket])?Math.max(0,budgets[bucket]):0),0)
@@ -76,14 +133,15 @@ export function allocationOrders(
     const gaps = rows.map(row=>row.allocationAllowed===false||allowed&&!allowed.has(normTicker(row.symbol))?0:Math.max(0,Math.min(sizing==='equal'?Infinity:target-row.value,concentrationCap-(globalValues.get(normTicker(row.symbol))??0)-(globalSpent.get(normTicker(row.symbol))??0))))
     if (sizing === 'priority') {
       const scale = wholeShares ? 1 : 1000
+      const priority=(row:AllocationHolding)=>policy.applyPriorityScores===false?0:rankScore(row)
       const candidates = rows.map((row, index) => ({ row, gap: gaps[index] }))
         .filter(({ row, gap }) => hasPriorityTrend(row) && Number.isFinite(row.price) && row.price > 0 && gap >= row.price / scale)
-        .sort((a, b) => compareAllocationPriority(a.row, b.row))
+        .sort((a, b) => policy.applyPriorityScores===false?a.row.symbol.localeCompare(b.row.symbol):compareAllocationPriority(a.row, b.row))
       let remaining = budget
       // Allocate to the highest score first; tied holdings share dollars by
       // their gaps. A weaker trend never displaces a stronger eligible trend.
-      for (const score of [...new Set(candidates.map(({ row }) => row.trendScore!))]) {
-        const group = candidates.filter(({ row }) => row.trendScore === score && row.price / scale <= remaining)
+      for (const score of [...new Set(candidates.map(({ row }) => priority(row)))]) {
+        const group = candidates.filter(({ row }) => priority(row) === score && row.price / scale <= remaining)
         const totalGap = group.reduce((sum, item) => sum + item.gap, 0)
         const groupBudget = Math.min(remaining, totalGap)
         if (!groupBudget) continue
@@ -100,7 +158,7 @@ export function allocationOrders(
           const shares = quantities[i]
           const spend = shares * row.price
           if (!shares || spend <= 0.5) continue
-          orders.push({ ...row, bucket, shares, spend, reason: allocationPriorityReason(row, gap) })
+          orders.push({ ...row, bucket, shares, spend, reason: policy.applyPriorityScores===false?'Healthy-trend filter; proportional share of eligible holding gaps':allocationPriorityReason(row, gap) })
           globalSpent.set(normTicker(row.symbol),(globalSpent.get(normTicker(row.symbol))??0)+spend)
           remaining -= spend
         }

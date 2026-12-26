@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { BUCKETS, bucketClassification, bucketOf, bucketStats, type Bucket } from '../src/lib/buckets'
 import { applyPositionBuckets } from '../src/lib/position-buckets'
 import type { Position } from '../src/lib/types'
+import { holdingReference } from '../src/lib/holding-reference'
 
 const position = (values: Partial<Position> = {}): Position => ({
   id: 'holding', accountId: 'one', symbol: 'UNKNOWN', name: 'Unrecognized holding',
@@ -13,6 +14,19 @@ function check(name: string, test: () => void) {
   try { test(); console.log('PASS', name) }
   catch (error) { failures.push(name); console.error('FAIL', name, error) }
 }
+
+check('reference holdings receive a bucket even when Schwab descriptions are abbreviated', () => {
+  for(const symbol of ['BRK.B','BRK/B','BRKB']) assert.equal(holdingReference(symbol)?.bucket,'Growth','Berkshire aliases retain reference evidence')
+  for (const [symbol, bucket] of [['UTG','CEFs'],['MLPI','High Yield'],['XPAY','High Yield'],['BITX','Leveraged']] as const) {
+    const detail=classify(position({symbol,name:symbol}))
+    assert.equal(detail.bucket,bucket,symbol)
+    assert.equal(detail.confidence,'high')
+  }
+  const leveragedIncome=classify(position({symbol:'BRKW',name:'Roundhill BRK.B WeeklyPay ETF'}))
+  assert.equal(leveragedIncome.bucket,'High Yield','cash-flow role and embedded leverage are separate')
+  assert.ok(leveragedIncome.riskFlags.includes('leveraged'))
+  assert.equal(classify(position({symbol:'BITX',allocationBucket:'Growth'})).bucket,'Growth','manual choices still win')
+})
 
 check('known leveraged and inverse tickers are not ordinary Growth', () => {
   for (const symbol of ['HIBL', ' fngd ', 'TQQQ', 'DOG']) {

@@ -11,7 +11,6 @@ import {
 } from 'recharts'
 import {
   ArrowLeft,
-  RefreshCw,
   Building2,
   BarChart3,
   Wallet,
@@ -25,27 +24,24 @@ import { useInternalTransferIds, useStore } from '../lib/store'
 import { portfolioSummary, holdingsWithMetrics, positionMetrics, investmentReturn, monthClose, availableMonths } from '../lib/calc'
 import { twrForScope } from '../lib/twr'
 import { statementHistory, statementTwr, flowContext } from '../lib/statement-history'
-import { schwabStatus, schwabSync } from '../lib/api'
 import { usd, pct, qty, shortDate, relTime, monthLabel, posNeg } from '../lib/format'
-import { Badge, ChangeCell } from '../components/ui'
+import { Badge, Button, ChangeCell, PageHeader } from '../components/ui'
+import { SchwabSyncButton } from '../components/SchwabSyncButton'
 import { PositionDrawer } from '../components/PositionDrawer'
 import { TransactionDrawer } from '../components/TransactionDrawer'
 import { HoldingCell, displayPrice, displayShares } from '../components/HoldingCell'
 import type { Position, Transaction } from '../lib/types'
 import clsx from 'clsx'
-import { useToast } from '../components/Toast'
 
 type Tab = 'positions' | 'transactions' | 'balance'
 
 export default function AccountDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const { data, applyImport, syncAll } = useStore()
+  const { data } = useStore()
   const [tab, setTab] = useState<Tab>('positions')
   const [selectedPos, setSelectedPos] = useState<Position | null>(null)
   const [selectedTxn, setSelectedTxn] = useState<Transaction | null>(null)
-  const [syncing, setSyncing] = useState(false)
-  const { push } = useToast()
 
   const account = data.accounts.find((a) => a.id === id)
 
@@ -62,22 +58,6 @@ export default function AccountDetail() {
     () => (account ? portfolioSummary(acctPositions, [account], account.id, acctTxns) : null),
     [account, acctPositions, acctTxns],
   )
-
-  const syncNow = async () => {
-    setSyncing(true)
-    try {
-      const st = await schwabStatus()
-      if (st.connected) {
-        const r = await schwabSync()
-        if (r.ok && r.payload) { applyImport(r.payload, 'replace', 'live'); push('Account synchronized', 'success') }
-        else { push('Sync failed', 'error', r.error || 'Your data was not changed'); return }
-      } else {
-        syncAll(); push('Sample prices refreshed', 'info')
-      }
-    } finally {
-      setSyncing(false)
-    }
-  }
 
   if (!account || !summary) {
     return (
@@ -106,27 +86,7 @@ export default function AccountDetail() {
 
   return (
     <div>
-      {/* Page header */}
-      <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold tracking-tight">{account.name}</h1>
-          <p className="mt-1 text-sm text-muted">{account.broker} · {account.type} Account</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => navigate(-1)}
-            className="flex items-center gap-2 rounded-lg border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium hover:bg-[#1c2740]"
-          >
-            <ArrowLeft size={15} /> Back
-          </button>
-          <button
-            onClick={syncNow}
-            className="flex items-center gap-2 rounded-lg bg-brand px-3.5 py-2 text-sm font-medium text-white hover:bg-[#2f74e6]"
-          >
-            <RefreshCw size={15} className={syncing ? 'animate-spin' : ''} /> Sync
-          </button>
-        </div>
-      </div>
+      <PageHeader title={account.name} subtitle={`${account.broker} · ${account.type} account`} right={<><Button onClick={() => navigate(-1)}><ArrowLeft size={14}/> Back</Button><SchwabSyncButton/></>}/>
 
       {/* Account identity card */}
       <div className="card flex items-center gap-4 p-5">

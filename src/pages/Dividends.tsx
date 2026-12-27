@@ -23,6 +23,7 @@ const todayISO = () => {
 export default function Dividends() {
   const { positions, transactions, accounts, scope, lastSyncAt } = useScoped()
   const today = todayISO()
+  const [view, setView] = useState<'overview' | 'calendar'>('overview')
   const [calendarMonth, setCalendarMonth] = useState(() => today.slice(0, 7))
   const [selectedDividend, setSelectedDividend] = useState<Transaction | null>(null)
   // lastSyncAt is an intentional revision token. A sync can refresh the same
@@ -30,6 +31,7 @@ export default function Dividends() {
   // and remount the chart even when its twelve month labels are unchanged.
   const d = useMemo(() => dividendStats(positions, transactions, today), [positions, transactions, today, lastSyncAt])
 
+  const selectedYear = calendarMonth.slice(0, 4)
   const futureData = d.future.map((f) => ({
     label: new Date(f.month + '-01T00:00:00').toLocaleDateString('en-US', { month: 'short', year: '2-digit' }),
     amount: f.amount,
@@ -40,15 +42,12 @@ export default function Dividends() {
       const month = row.date.slice(0, 7)
       received.set(month, (received.get(month) ?? 0) + row.amount)
     }
-    const end = new Date(`${today.slice(0, 7)}-01T00:00:00`)
     return Array.from({ length: 12 }, (_, index) => {
-      const date = new Date(end.getFullYear(), end.getMonth() - 11 + index, 1)
+      const date = new Date(Number(selectedYear), index, 1)
       const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
       return { label: date.toLocaleDateString('en-US', { month: 'short', year: '2-digit' }), amount: received.get(month) ?? 0 }
     })
-  }, [today, transactions])
-
-  const selectedYear = calendarMonth.slice(0, 4)
+  }, [today, transactions, selectedYear])
   const yearReceived = transactions.filter((t) => t.type === 'Dividend' && t.date.slice(0, 4) === selectedYear && t.date <= today).reduce((sum, t) => sum + t.amount, 0)
   const scopeLabel = scope === 'all' ? 'All accounts' : accounts.find((a) => a.id === scope)?.name ?? 'Selected account'
 
@@ -70,6 +69,13 @@ export default function Dividends() {
         }
       />
 
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-md border border-border p-1" aria-label="Dividend page view">
+          {(['overview', 'calendar'] as const).map(tab => <button key={tab} aria-pressed={view === tab} onClick={() => setView(tab)} className={clsx('rounded px-4 py-1.5 text-xs font-medium', view === tab ? 'bg-[#14243b] text-[#7bb6ff]' : 'text-muted hover:text-ink')}>{tab === 'overview' ? 'Overview' : 'Calendar'}</button>)}
+        </div>
+        {view === 'overview' && <label className="flex items-center gap-2 text-xs text-muted">Received year<select aria-label="Dividend income year" value={selectedYear} onChange={event => setCalendarMonth(`${event.target.value}-${calendarMonth.slice(5)}`)} className="rounded-md border border-border bg-surface px-3 py-2 text-xs">{[...new Set([today.slice(0, 4), selectedYear, ...transactions.filter(t => t.type === 'Dividend' && t.date <= today).map(t => t.date.slice(0, 4))])].sort().reverse().map(year => <option key={year}>{year}</option>)}</select></label>}
+      </div>
+      {view === 'calendar' ? <>
       <DividendCalendar
         month={calendarMonth}
         onMonthChange={setCalendarMonth}
@@ -80,27 +86,15 @@ export default function Dividends() {
         onSelect={(id) => setSelectedDividend(transactions.find((transaction) => transaction.id === id) ?? null)}
       />
 
-      <div className="mt-5 rounded-xl border border-border-soft bg-surface-2/40 p-4"><div className="text-xs text-muted">{selectedYear} received dividends · {scopeLabel}</div><div className="num mt-1 text-xl font-semibold text-pos">{usd(yearReceived)}</div><p className="mt-1 text-xs text-faint">Calendar-year posted dividends through {shortDate(today)}, including reinvestments and corrections. Interest is excluded. Match the account and year selected in Schwab to compare.</p></div>
-
-      <div className="mt-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-        <KpiCard label="Trailing 12M Income" value={usd(d.trailing12m)} sub={`${d.monthsActive}/12 months active`} icon={<DollarSign size={20} />} tile="green" />
-        <KpiCard label="Monthly Average" value={usd(d.monthlyAverage)} icon={<TrendingUp size={20} />} tile="blue" />
-        <KpiCard label="Historical Dividend Symbols" value={intfmt(d.dividendSymbols)} sub={`${intfmt(d.totalPayments)} payments in available history`} icon={<Layers size={20} />} tile="purple" />
-        <KpiCard label="Available-History Income" value={usd(d.availableIncome)} sub={d.availableHistoryStart ? `Since ${shortDate(d.availableHistoryStart)}` : 'No payment history'} icon={<Landmark size={20} />} tile="teal" />
+      </> : <>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+        <KpiCard label={`${selectedYear} received dividends`} value={usd(yearReceived)} sub="Posted payments · includes reinvestments" icon={<DollarSign size={18}/>} tile="green" valueClass="text-pos"/>
+        <KpiCard label="Monthly average" value={usd(d.monthlyAverage)} sub="Trailing 12 months" icon={<TrendingUp size={18}/>} tile="blue"/>
+        <KpiCard label="Est. annual income" value={usd(d.estAnnual)} sub="Current holdings · forward run rate" icon={<Target size={18}/>} tile="purple"/>
+        <KpiCard label="Est. monthly income" value={usd(d.estMonthly)} sub="Current annual run rate ÷ 12" icon={<Calendar size={18}/>} tile="orange"/>
+        <KpiCard label="Distribution yield" value={pct(d.distributionYield * 100)} sub="Income ÷ current market value" icon={<LineChart size={18}/>} tile="teal"/>
       </div>
-
-      <div className="mt-8 mb-3 text-xs font-semibold tracking-widest text-faint">PROJECTIONS</div>
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-        <KpiCard label="Estimated Annual Income" value={usd(d.estAnnual)} sub={`${pct(d.forwardCoverage * 100)} Schwab forward coverage`} icon={<Target size={20} />} tile="purple" info="Uses Schwab's indicated annual dividend per share when available, multiplied by current shares. Symbols without fundamentals fall back to trailing per-share distributions." />
-        <KpiCard label="Est. Monthly Income" value={usd(d.estMonthly)} icon={<Calendar size={20} />} tile="blue" />
-        <KpiCard label="Yield on Cost" value={pct(d.yieldOnCost * 100)} sub={`${d.symbolCount} paying symbols`} icon={<Percent size={20} />} tile="green" info="Current annual run rate / current cost basis of long equity and ETF dividend payers. Options are excluded." />
-        <KpiCard label="Distribution Yield" value={pct(d.distributionYield * 100)} icon={<LineChart size={20} />} tile="teal" info="Current annual run rate / current market value of long equity and ETF dividend payers. Options are excluded." />
-      </div>
-      <p className="mt-3 text-xs text-faint">
-        Estimated income combines {usd(d.schwabForwardIncome)} from Schwab forward fundamentals and {usd(d.historicalEstimateIncome)} from historical fallbacks.
-        Schwab and fund distributions can change; actual income may differ materially.
-      </p>
-
+      <p className="mt-3 text-xs text-faint">Received income comes from posted transactions. Projections use current holdings and are estimates.</p>
       {(d.unassignedTrailing12m !== 0 || d.unassignedAvailable !== 0) && (
         <div className="mt-4 rounded-lg border border-[#3a2a12] bg-[#241a0c]/60 p-3 text-xs text-[#e7c88f]">
           Unassigned dividend transactions: {usd(d.unassignedTrailing12m)} received in the trailing 12 months and {usd(d.unassignedAvailable)} in available history. These are included in headline received income but excluded from symbol yields and run-rate estimates.
@@ -111,8 +105,8 @@ export default function Dividends() {
 
       <div className="mt-6 grid gap-4 xl:grid-cols-2">
         <div className="card">
-          <div className="mb-1 flex items-center gap-2 text-lg font-semibold">Historical Payment Pattern <SourceBadge source="csv" label="PDF / CSV / API records"/></div>
-          <div className="mb-4 text-xs text-faint">Dividends actually received in each of the last 12 calendar months, including assigned and unassigned payments.</div>
+          <div className="mb-1 flex items-center gap-2 text-lg font-semibold">{selectedYear} Received Dividends <SourceBadge source="csv" label="PDF / CSV / API records"/></div>
+          <div className="mb-4 text-xs text-faint">Posted dividends by month for the selected year, including assigned and unassigned payments.</div>
           <div className="h-[280px]"><WhenVisible><PositiveBars key={`history-${lastSyncAt}`} data={historicalData} xKey="label" yKey="amount" height={280} color="#34d17d" /></WhenVisible></div>
         </div>
         <div className="card">
@@ -164,6 +158,19 @@ export default function Dividends() {
           </tbody>
         </table>
       </div>
+      <details className="card mt-5 p-0">
+        <summary className="cursor-pointer p-4 text-sm font-semibold">Income sources, coverage & yield details</summary>
+        <div className="border-t border-border-soft p-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <KpiCard label="Trailing 12M received" value={usd(d.trailing12m)} sub={`${d.monthsActive}/12 months active`} icon={<DollarSign size={16}/>} tile="green"/>
+            <KpiCard label="Available-history received" value={usd(d.availableIncome)} sub={d.availableHistoryStart ? `Since ${shortDate(d.availableHistoryStart)}` : 'No payment history'} icon={<Landmark size={16}/>} tile="teal"/>
+            <KpiCard label="Historical dividend symbols" value={intfmt(d.dividendSymbols)} sub={`${intfmt(d.totalPayments)} posted payments`} icon={<Layers size={16}/>} tile="purple"/>
+            <KpiCard label="Yield on cost" value={pct(d.yieldOnCost * 100)} sub={`${d.symbolCount} current paying symbols`} icon={<Percent size={16}/>} tile="blue"/>
+          </div>
+          <p className="mt-3 text-xs leading-5 text-muted">The annual estimate combines {usd(d.schwabForwardIncome)} from Schwab forward fundamentals and {usd(d.historicalEstimateIncome)} from historical fallbacks. Schwab forward data covers {pct(d.forwardCoverage * 100)} of current dividend-paying value. Interest is excluded. Compare the same account and year in Schwab.</p>
+        </div>
+      </details>
+      </>}
       <TransactionDrawer txn={selectedDividend} onClose={() => setSelectedDividend(null)} />
     </div>
   )
@@ -201,7 +208,7 @@ function DividendCalendar({ month, onMonthChange, today, positions, transactions
   while (cells.length % 7) cells.push(null)
   const eventTone = { cash: 'border-pos/25 bg-pos/10 text-pos', drip: 'border-[#5aa2ff]/25 bg-[#5aa2ff]/10 text-[#7fb5ff]', scheduled: 'border-[#c7a96b]/25 bg-[#c7a96b]/10 text-[#e1c887]' }
 
-  return <section className="card mt-6 overflow-hidden p-0">
+  return <section className="card overflow-hidden p-0">
     <div className="flex flex-wrap items-start justify-between gap-4 p-5 sm:p-6">
       <div><h2 className="text-lg font-semibold">Monthly Dividend Income</h2><p className="mt-1 text-xs text-faint">Posted payments through today, plus estimates from your current shares. A ~ marks an estimated date.</p></div>
       <div className="flex items-center gap-2"><button aria-label="Previous dividend month" onClick={() => moveMonth(-1)} className="grid h-9 w-9 place-items-center rounded-lg border border-border text-muted hover:text-ink"><ChevronLeft size={16}/></button><div className="min-w-36 text-center text-sm font-semibold">{label}</div><button aria-label="Next dividend month" onClick={() => moveMonth(1)} className="grid h-9 w-9 place-items-center rounded-lg border border-border text-muted hover:text-ink"><ChevronRight size={16}/></button></div>

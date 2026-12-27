@@ -23,7 +23,7 @@ const series = [
 ] as const
 
 function Metric({ label, value, detail, className = '' }: { label: string; value: string; detail?: string; className?: string }) {
-  return <div className="min-w-0 rounded-xl border border-border-soft bg-surface-2/35 p-3">
+  return <div className="min-w-0 px-1 py-2">
     <div className="text-xs text-muted">{label}</div>
     <div className={`num mt-1 break-words text-lg font-semibold ${className}`}>{value}</div>
     {detail && <div className="mt-1 text-[11px] text-faint">{detail}</div>}
@@ -31,7 +31,7 @@ function Metric({ label, value, detail, className = '' }: { label: string; value
 }
 
 function StrategyNotes({ strategy }: { strategy: StrategyResult }) {
-  return <div className="space-y-2 rounded-xl border border-border-soft p-3">
+  return <div className="space-y-2 rounded-lg border border-border-soft p-3">
     <h4 className="text-sm font-semibold">{strategy.label}</h4>
     <p className="text-xs text-muted">{strategy.qualifies ? 'Meets modeled constraints; not an executable order.' : 'Does not meet modeled constraints.'}</p>
     {strategy.failures.length > 0 && <ul className="list-disc space-y-1 pl-4 text-xs text-neg">{[...new Set(strategy.failures)].map((failure) => <li key={failure}>{failure}</li>)}</ul>}
@@ -64,14 +64,14 @@ export function MarginSurvivalDashboard({ report }: Props) {
   const recommended = report.recommended?.qualifies ? report.recommended : null
   const selectStrategy = (id: string) => { setStrategyId(id) }
 
-  return <section className="card space-y-4 p-4 sm:p-5" aria-label="Margin survival dashboard">
+  return <section className="card min-w-0 space-y-3 p-4 [&_summary]:rounded [&_summary]:focus-visible:outline-2 [&_summary]:focus-visible:outline-offset-4 [&_summary]:focus-visible:outline-brand [&_[tabindex]]:focus-visible:outline-2 [&_[tabindex]]:focus-visible:outline-offset-2 [&_[tabindex]]:focus-visible:outline-brand" aria-label="Margin survival dashboard">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div><h3 className="font-semibold">Margin survival</h3><p className="mt-1 text-xs text-muted">Current balances and hypothetical risk estimates</p></div>
       <span className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${policyTone[report.policy]}`}>{report.policy}</span>
     </div>
     <p className="text-xs text-faint">User-defined operating policy, not a Schwab margin-call threshold. Broker maintenance excess is separate from equity percentage, buying power, SMA, and withdrawable funds.</p>
 
-    <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
+    <div className="grid grid-cols-2 gap-x-4 gap-y-1 border-y border-border-soft py-2 lg:grid-cols-5">
       <Metric label="Current margin debt" value={money(report.currentDebt)} />
       <Metric label="Current equity" value={Number.isFinite(report.currentEquityPct) ? pct(report.currentEquityPct) : 'Unverified'} />
       <Metric label="Broker maintenance excess" value={money(report.brokerMaintenanceExcess)} detail="Broker-reported snapshot" className={tone(report.brokerMaintenanceExcess)} />
@@ -86,13 +86,13 @@ export function MarginSurvivalDashboard({ report }: Props) {
       <span>Projected / month <span className="num text-ink">{money(report.monthlyInterest)}</span></span>
       <span>First modeled deficiency · hold <span className="text-ink">{hold?.firstDeficiency ? shortDate(hold.firstDeficiency) : hold?.minExcess == null ? 'Unverified' : 'None modeled'}</span></span>
     </div>
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border-soft px-3 py-2 text-xs">
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-lg border border-border-soft px-3 py-2 text-xs">
       <span className="text-muted">Cash required for equity target</span>
       {[50, 55, 60].map((target) => <span key={target}>{target}% <span className="num ml-1 font-semibold">{money(report.cashTargets.find((item) => item.target === target)?.cash)}</span></span>)}
     </div>
 
-    <div className={`rounded-xl border p-3 text-xs ${recommended ? 'border-brand/25 bg-brand/5' : 'border-neg/25 bg-neg/5'}`}>
-      <p className={`font-semibold ${recommended ? 'text-brand' : 'text-neg'}`}>{recommended ? `Modeled candidate: ${recommended.label}` : 'NO QUALIFYING HEDGE — RISK REDUCTION REQUIRED'}</p>
+    <div className={`rounded-lg border p-3 text-xs ${recommended ? 'border-brand/25 bg-brand/5' : 'border-neg/25 bg-neg/5'}`}>
+      <p className={`font-semibold ${recommended ? 'text-brand' : 'text-neg'}`}>{recommended ? `Survival assessment · ${recommended.label}` : 'No qualifying hedge · risk reduction required'}</p>
       <p className="mt-1 text-muted">{report.explanation}</p>
       {missing.length > 0 && <p className="mt-2 text-brand">Unverified inputs: {missing.slice(0, 3).join('; ')}{missing.length > 3 ? `; +${missing.length - 3} more in details` : ''}. Estimates are not trade authorization.</p>}
     </div>
@@ -107,16 +107,17 @@ export function MarginSurvivalDashboard({ report }: Props) {
       {comparisonOpen && <div className="mt-4 space-y-4">
         {selected ? <>
           <div className="flex flex-wrap gap-3">
-            <label className="min-w-48 flex-1 text-xs text-muted">Strategy<select className="mt-1 w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-ink" value={selected.id} onChange={(event) => selectStrategy(event.target.value)}>{report.strategies.map((strategy) => <option key={strategy.id} value={strategy.id}>{strategy.label}</option>)}</select></label>
-            <label className="min-w-48 flex-1 text-xs text-muted">Hypothetical scenario<select className="mt-1 w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-ink" value={scenario?.id ?? ''} disabled={!selected.scenarios.length} onChange={(event) => setScenarioId(event.target.value)}>{selected.scenarios.length ? selected.scenarios.map((item) => <option key={item.id} value={item.id}>{item.label}</option>) : <option value="">No scenarios available</option>}</select></label>
+            <label className="min-w-0 basis-full sm:basis-48 sm:flex-1 text-xs text-muted">Strategy<select className="mt-1 w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-ink" value={selected.id} onChange={(event) => selectStrategy(event.target.value)}>{report.strategies.map((strategy) => <option key={strategy.id} value={strategy.id}>{strategy.label}</option>)}</select></label>
+            <label className="min-w-0 basis-full sm:basis-48 sm:flex-1 text-xs text-muted">Hypothetical scenario<select className="mt-1 w-full rounded-lg border border-border bg-surface-2 px-3 py-2 text-ink" value={scenario?.id ?? ''} disabled={!selected.scenarios.length} onChange={(event) => setScenarioId(event.target.value)}>{selected.scenarios.length ? selected.scenarios.map((item) => <option key={item.id} value={item.id}>{item.label}</option>) : <option value="">No scenarios available</option>}</select></label>
           </div>
-          <p className="text-xs text-muted">{selected.label} · {scenario?.label ?? 'No scenario'} · hypothetical model, not historical performance or live broker balances. Click a chart legend item to toggle a series.</p>
+          <p className="text-xs text-muted">{selected.label} · {scenario?.label ?? 'No scenario'} · hypothetical model, not historical performance or live broker balances. Toggle the chart series below. Exact values are available in the daily checkpoint ledger.</p>
           {scenario && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
             <span>Min. excess <span className={`num ${tone(scenario.minExcess)}`}>{money(scenario.minExcess)}</span></span>
             <span>Max. deficiency <span className="num text-ink">{scenario.minExcess == null ? 'Unverified' : money(scenario.maxDeficiency)}</span></span>
             <span>First deficiency <span className="text-ink">{scenario.firstDeficiency ? shortDate(scenario.firstDeficiency) : scenario.minExcess == null ? 'Unverified' : 'None modeled'}</span></span>
             <span>Estimated deleveraging <span className="num text-ink">{money(scenario.deleveraging)}</span></span>
           </div>}
+          {scenario?.points.length ? <div className="flex flex-wrap gap-2" role="group" aria-label="Visible chart series">{series.map((item) => <button key={item.key} type="button" aria-pressed={!hiddenSeries.includes(item.key)} onClick={() => setHiddenSeries((previous) => previous.includes(item.key) ? previous.filter((key) => key !== item.key) : [...previous, item.key])} className={`inline-flex items-center gap-2 rounded-md border px-2 py-1.5 text-xs ${hiddenSeries.includes(item.key) ? 'border-border-soft text-faint' : 'border-border text-ink'}`}><span aria-hidden="true" className="h-2 w-2 rounded-full" style={{ backgroundColor: item.color }}/>{item.label}<span className="sr-only">{hiddenSeries.includes(item.key) ? ' hidden' : ' shown'}</span></button>)}</div> : null}
           {scenario?.points.length ? <div className="h-72 min-w-0" role="img" aria-label={`Modeled dollar values over time for ${selected.label}, ${scenario.label}`}>
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={scenario.points} margin={{ top: 8, right: 12, bottom: 8, left: 8 }} accessibilityLayer>
@@ -124,7 +125,7 @@ export function MarginSurvivalDashboard({ report }: Props) {
                 <XAxis dataKey="day" type="number" domain={['dataMin', 'dataMax']} tickFormatter={(day: number) => `Day ${day}`} tick={{ fill: '#929cab', fontSize: 10 }} />
                 <YAxis width={70} tickFormatter={(value: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', notation: 'compact', maximumFractionDigits: 1 }).format(value)} tick={{ fill: '#929cab', fontSize: 10 }} />
                 <Tooltip contentStyle={{ background: '#141a24', border: '1px solid #252c37', borderRadius: 10, fontSize: 12 }} labelFormatter={(day) => { const point = scenario.points.find((item) => item.day === Number(day)); return `Day ${day}${point ? ` · ${shortDate(point.date)}${point.phase ? ` · ${point.phase}` : ''}` : ''}` }} formatter={(value) => money(typeof value === 'number' ? value : null)} />
-                <Legend wrapperStyle={{ fontSize: 11, paddingTop: 12 }} onClick={(entry) => { const key = String(entry.dataKey); setHiddenSeries((previous) => previous.includes(key) ? previous.filter((item) => item !== key) : [...previous, key]) }} />
+                <Legend wrapperStyle={{ fontSize: 11, paddingTop: 12 }} />
                 <ReferenceLine y={0} stroke="#929cab" strokeDasharray="4 4" />
                 {series.map((item) => <Line key={item.key} dataKey={item.key} name={item.label} stroke={item.color} hide={hiddenSeries.includes(item.key)} type="linear" dot={false} strokeWidth={2} connectNulls={false} isAnimationActive={false} />)}
               </LineChart>
@@ -132,8 +133,8 @@ export function MarginSurvivalDashboard({ report }: Props) {
           </div> : <p className="rounded-lg border border-border-soft p-4 text-xs text-muted">No modeled checkpoints available for this selection.</p>}
         </> : <p className="text-xs text-muted">No modeled strategies available.</p>}
 
-        {scenario&&<details className="rounded-xl border border-border-soft p-3"><summary className="cursor-pointer text-xs font-semibold">Daily checkpoint ledger</summary><p className="mt-2 text-xs text-muted">All forward values are modeled. Liquidity and broker margin equity remain unverified away from an explicitly reported live checkpoint. Put notional coverage is not a guaranteed loss offset. Asset-sale estimates exclude taxes, sale fees, slippage and changing house rules.</p><div className="mt-2 max-h-80 overflow-auto"><table className="w-full whitespace-nowrap text-left text-xs"><thead><tr>{['Day / phase','Gross assets','Net liquidation','Margin debit','Broker margin equity','Equity %','Maintenance','Excess','Withdrawable liquidity','Hedge value','Intrinsic','Time value','Interest accrued','Notional / holdings','Asset sale to cure'].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead><tbody>{scenario.points.map((p,i)=><tr className="border-t border-border-soft" key={`${p.day}-${i}`}><td className="p-2">{p.day} · {shortDate(p.date)} {p.phase??''}</td>{[p.gross,p.equity,p.debt,p.brokerEquity].map((n,j)=><td className="num p-2" key={j}>{money(n)}</td>)}<td className="p-2">{pct(p.equityPct)}</td>{[p.maintenance,p.maintenanceExcess,p.liquidity,p.hedgeValue,p.intrinsic,p.timeValue,p.interest].map((n,j)=><td className="num p-2" key={j}>{money(n)}</td>)}<td className="p-2">{pct(p.coverage*100)}</td><td className="num p-2">{money(p.forcedLiquidation)}</td></tr>)}</tbody></table></div></details>}
-        <div className="overflow-x-auto rounded-xl border border-border-soft">
+        {scenario&&<details className="rounded-lg border border-border-soft p-3"><summary className="cursor-pointer text-xs font-semibold">Daily checkpoint ledger</summary><p className="mt-2 text-xs text-muted">All forward values are modeled. Liquidity and broker margin equity remain unverified away from an explicitly reported live checkpoint. Put notional coverage is not a guaranteed loss offset. Asset-sale estimates exclude taxes, sale fees, slippage and changing house rules.</p><div className="mt-2 max-h-80 overflow-auto" role="region" aria-label="Daily modeled checkpoints" tabIndex={0}><table className="w-full whitespace-nowrap text-left text-xs"><thead><tr>{['Day / phase','Gross assets','Net liquidation','Margin debit','Broker margin equity','Equity %','Maintenance','Excess','Withdrawable liquidity','Hedge value','Intrinsic','Time value','Interest accrued','Notional / holdings','Asset sale to cure'].map(label=><th className="p-2" key={label}>{label}</th>)}</tr></thead><tbody>{scenario.points.map((p,i)=><tr className="border-t border-border-soft" key={`${p.day}-${i}`}><td className="p-2">{p.day} · {shortDate(p.date)} {p.phase??''}</td>{[p.gross,p.equity,p.debt,p.brokerEquity].map((n,j)=><td className="num p-2" key={j}>{money(n)}</td>)}<td className="p-2">{pct(p.equityPct)}</td>{[p.maintenance,p.maintenanceExcess,p.liquidity,p.hedgeValue,p.intrinsic,p.timeValue,p.interest].map((n,j)=><td className="num p-2" key={j}>{money(n)}</td>)}<td className="p-2">{pct(p.coverage*100)}</td><td className="num p-2">{money(p.forcedLiquidation)}</td></tr>)}</tbody></table></div></details>}
+        <div className="overflow-x-auto rounded-lg border border-border-soft" role="region" aria-label="Strategy comparison" tabIndex={0}>
           <table className="w-full whitespace-nowrap text-left text-xs">
             <caption className="p-3 text-left text-xs text-muted">Hypothetical strategy comparison · full-horizon risk across all scenarios. Select a row to explore.</caption>
             <thead className="text-faint"><tr>{['Strategy', 'Net debit (+) / credit (−)', 'Post debt', 'Post equity', 'Immediate excess', 'Min. excess', 'Max. deficiency', 'First deficiency', 'Hedge cost', 'Financing', 'Coverage days', 'Deleveraging', 'Constraints'].map((label) => <th key={label} scope="col" className="p-3 font-medium">{label}</th>)}</tr></thead>

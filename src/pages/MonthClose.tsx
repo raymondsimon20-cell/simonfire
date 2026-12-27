@@ -35,8 +35,8 @@ export default function MonthClose() {
   const note = row?.coverageNote || (automatic ? 'Recorded balances and synced cash flows. A statement can verify the final month-end result.' : row ? 'Reconciled from your imported monthly summary. Deposits are kept separate from investment results.' : 'Connect Schwab to begin saving balances automatically. Earlier months can be filled with statements.')
 
   return <div className="fadein">
-    <PageHeader title="Month Close" subtitle="Your equity, reconciled. A clear view of what grew and why." right={
-      <div className="flex items-center gap-1 rounded-xl border border-border bg-surface/70 p-1">
+    <PageHeader title="Month Close" subtitle="Monthly reconciliation, balance sheet and equity change" right={
+      <div className="flex items-center gap-1 rounded-md border border-border bg-surface p-1">
         <button aria-label="Previous month" onClick={() => selectMonth(months[idx + 1])} disabled={idx >= months.length - 1} className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-white/5 disabled:opacity-25"><ChevronLeft size={15}/></button>
         <select aria-label="Month close month" value={ym} onChange={(event) => selectMonth(event.target.value)} className="min-w-[145px] border-0 bg-transparent px-2 py-2 text-center text-sm font-medium">{(months.length ? months : [ym]).map((month) => <option key={month} value={month}>{monthLabel(month)}{month === currentMonth ? ' · MTD' : ''}</option>)}</select>
         <button aria-label="Next month" onClick={() => selectMonth(months[idx - 1])} disabled={idx <= 0} className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-white/5 disabled:opacity-25"><ChevronRight size={15}/></button>
@@ -55,8 +55,8 @@ export default function MonthClose() {
 
     <div className="mt-5 grid gap-5 xl:grid-cols-[1fr_1.8fr]">
       <Card className="self-start sm:p-6">
-        <p className="mb-1 text-[10px] uppercase tracking-[.16em] text-[#c7a96b]">Monthly accounting</p><h2 className="text-lg font-medium">Where the change came from</h2>
-        <dl className="mt-5 divide-y divide-white/[.055]">
+        <h2 className="text-base font-semibold">Monthly balance sheet</h2>
+        <dl className="mt-3 divide-y divide-white/[.055]">
           <Row label="Opening equity" value={mc.historyAvailable ? mc.opening : undefined}/>
           <Row label="Deposits" value={row?.flowsAvailable !== false ? row?.deposits : undefined}/>
           <Row label="Withdrawals" value={row?.flowsAvailable !== false ? row?.withdrawals : undefined}/>
@@ -66,7 +66,7 @@ export default function MonthClose() {
         </dl>
         <p className="mt-4 text-[11px] leading-relaxed text-faint">{mc.reconciliationAvailable ? 'Opening equity + net funding + investment result = closing equity.' : 'A full reconciliation appears once the opening balance and monthly cash flows are available.'}</p>
       </Card>
-      <Card className="sm:p-6"><div className="flex flex-wrap items-center justify-between gap-2"><div><p className="mb-1 text-[10px] uppercase tracking-[.16em] text-[#c7a96b]">The monthly story</p><h2 className="text-lg font-medium">Equity Change Bridge</h2></div><span className="text-[11px] text-faint">Select a value for details</span></div>
+      <Card className="sm:p-6"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="text-base font-semibold">Equity change bridge</h2></div><span className="text-[11px] text-faint">Select a value for details</span></div>
         <EquityBridge key={`${scope}-${ym}`} close={mc} transactions={transactions} positions={positions} accounts={accounts} scope={scope} chart/>
       </Card>
     </div>
@@ -74,5 +74,5 @@ export default function MonthClose() {
 }
 
 function Row({ label, value, bold }: { label: string; value?: number; bold?: boolean }) {
-  return <div className={`flex items-center justify-between gap-3 py-3.5 text-xs ${bold ? 'font-semibold text-ink' : 'text-muted'}`}><dt>{label}</dt><dd className={`num whitespace-nowrap ${bold ? 'text-base text-[#e1c887]' : 'text-ink'}`}>{value == null ? '—' : usd(value)}</dd></div>
+  return <div className={`flex items-center justify-between gap-3 py-3 text-xs ${bold ? 'font-semibold text-ink' : 'text-muted'}`}><dt>{label}</dt><dd className={`num whitespace-nowrap ${bold ? 'text-base text-[#e1c887]' : 'text-ink'}`}>{value == null ? '—' : usd(value)}</dd></div>
 }

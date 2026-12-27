@@ -18,7 +18,7 @@ import {useMediaQuery} from '../lib/use-media-query'
 import {downloadCsv} from '../lib/csv'
 import clsx from 'clsx'
 
-const OPEN_MONTHS = 3 // months expanded by default
+const OPEN_MONTHS = 1 // latest month expanded by default
 const PAGE = 100 // rows shown per month before "Show more"
 const CATEGORIES = ['Dividend', 'Interest', 'Contribution', 'W-2', 'Loan', 'Withdrawal', 'Bill Payment', 'Transfer', 'Fee', 'Tax Withholding', 'Corporate Action', 'Buy', 'Sell', 'Other']
 
@@ -31,8 +31,9 @@ export default function Ledger() {
   const showInternal=internalPreference===true
   const [collapsed,setCollapsed]=useState<Record<string,boolean>>({}),[rowLimit,setRowLimit]=useState<Record<string,number>>({})
   const [selected,setSelected]=useState<Transaction|null>(null),[toolsOpen,setToolsOpen]=useState(false)
+  const [reconciliationOpen,setReconciliationOpen]=useState(false)
   const desktop=useMediaQuery('(min-width: 768px)')
-  const showAccount=scope==='all'&&accounts.length>1,columns=showAccount?8:7
+  const columns=8
   const accName=(id:string)=>accounts.find(a=>a.id===id)?.name??id
   const view=useMemo(()=>filterLedgerRows(transactions,{from,to,category,symbol,search,showInternal},internalIds),[transactions,from,to,category,symbol,search,showInternal,internalIds])
   const kpis=useMemo(()=>ledgerKpis(view.matches,internalIds),[view.matches,internalIds])
@@ -52,18 +53,19 @@ export default function Ledger() {
   const monthTotals=(g:typeof groups[number])=><span className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs"><span className="text-pos">In {usd(g.inflows,{sign:true})}</span><span className="text-neg">Out {usd(-g.expenses-g.deployed-g.fundingOut)}</span>{g.internalNet!==0&&<span className="text-muted">Account transfers {usd(g.internalNet,{sign:true})}</span>}{g.hiddenCount>0&&<span className="text-faint">{g.hiddenCount} internal hidden</span>}<span className={clsx('font-semibold',g.net>=0?'text-pos':'text-neg')}>Net {usd(g.net,{sign:true})}</span></span>
   return <div>
     <PageHeader title="Ledger" subtitle="Cash activity, clearly grouped by month" right={<Button onClick={exportRows} disabled={!view.rows.length}><Download size={15}/>Export CSV</Button>}/>
-    <LedgerIncome month={(to||from||brokerageDate()).slice(0,7)}/>
-    <div className="card mb-3 flex flex-wrap items-center gap-3">
+    <LedgerIncome compact month={(to||from||brokerageDate()).slice(0,7)}/>
+    <div className="mb-3 flex flex-wrap items-center gap-2">
       <label className="flex w-full min-w-0 items-center gap-2 text-xs text-muted sm:w-auto">Account<select aria-label="Ledger account" value={scope} onChange={e=>setScope(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 p-2 text-sm text-ink"><option value="all">All accounts</option>{accounts.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
       <div className="flex w-full min-w-0 items-center gap-2 text-xs text-muted sm:w-auto"><span>Date</span><input aria-label="Ledger start date" type="date" value={from} onChange={e=>setFrom(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2 py-2 text-xs text-ink [color-scheme:dark]"/><span>–</span><input aria-label="Ledger end date" type="date" value={to} onChange={e=>setTo(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2 py-2 text-xs text-ink [color-scheme:dark]"/></div>
       <select aria-label="Ledger category" value={category} onChange={e=>setCategory(e.target.value)} className="rounded-lg border border-border bg-surface-2 px-3 py-2 text-sm text-ink"><option value="all">All categories</option>{CATEGORIES.map(c=><option key={c}>{c}</option>)}</select>
       <span className="relative min-w-0"><Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"/><input aria-label="Ledger symbol" value={symbol} onChange={e=>setSymbol(e.target.value)} placeholder="Symbol" className="w-28 rounded-lg border border-border bg-surface-2 py-2 pl-8 pr-3 text-sm"/></span>
       <span className="relative min-w-40 flex-1"><Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-faint"/><input aria-label="Search ledger transactions" value={search} onChange={e=>setSearch(e.target.value)} placeholder="Description, symbol, amount or tag…" className="w-full rounded-lg border border-border bg-surface-2 py-2 pl-8 pr-3 text-sm"/></span>
       {(filtering||scope!=='all')&&<Button onClick={clear}>Clear all</Button>}
-      <label className="flex w-full cursor-pointer items-center gap-2 border-t border-border-soft pt-3 text-xs text-muted"><input type="checkbox" checked={showInternal} onChange={e=>setShowInternal(e.target.checked)} className="accent-brand"/>Show internal movements<span className="ml-auto text-faint">{view.internalCount.toLocaleString()} {showInternal?'shown':'hidden'}</span></label>
+      <label className="flex cursor-pointer items-center gap-2 text-xs text-muted"><input type="checkbox" role="switch" checked={showInternal} onChange={e=>setShowInternal(e.target.checked)} className="accent-brand"/>Show internal movements<span className="text-faint">({view.internalCount.toLocaleString()} {showInternal?'shown':'hidden'})</span></label>
     </div>
-    <div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-muted" aria-live="polite">
+    <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted" aria-live="polite">
       <span>{view.rows.length.toLocaleString()} transactions</span>
+      {kpis.unresolvedCount>0&&<a href="#ledger-reconciliation" onClick={()=>setReconciliationOpen(true)} className="ml-auto font-medium text-brand">{kpis.unresolvedCount.toLocaleString()} pending classification</a>}
       {scope!=='all'&&<button onClick={()=>setScope('all')} className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-1">{accName(scope)}<X size={11}/></button>}
       {category!=='all'&&<button onClick={()=>setCategory('all')} className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-1">{category}<X size={11}/></button>}
       {(from||to)&&<button onClick={()=>{setFrom('');setTo('')}} className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-1">{from||'Start'} – {to||'Today'}<X size={11}/></button>}
@@ -71,19 +73,65 @@ export default function Ledger() {
       {search&&<button onClick={()=>setSearch('')} className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2 py-1">Search: {search}<X size={11}/></button>}
     </div>
     {from&&to&&from>to&&<p role="alert" className="mb-3 text-xs text-brand">Choose an end date on or after the start date.</p>}
-    <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+    <div className="mb-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
       <KpiCard label="Total inflows" value={usd(kpis.totalInflows,{sign:true})} valueClass="text-pos" sub={`${kpis.inflowCount.toLocaleString()} transactions`} icon={<ArrowUpRight size={20}/>} tile="green" info="Money received, including deposits, income and sale proceeds. Internal movements and unresolved transfers are excluded."/>
       <KpiCard label="Total expenses" value={usd(-kpis.totalExpenses)} valueClass="text-neg" sub={`${kpis.expenseCount.toLocaleString()} transactions`} icon={<ArrowDownRight size={20}/>} tile="orange" info="Actual bills, fees, taxes, margin interest and verified transfer fees. External funding withdrawals are shown separately."/>
       <KpiCard label="Capital deployed" value={usd(-kpis.capitalDeployed)} valueClass="text-[#5aa2ff]" sub={`${kpis.capitalCount.toLocaleString()} ${kpis.capitalCount===1?'purchase':'purchases'}`} icon={<RefreshCcw size={20}/>} tile="blue" info="Cash used to buy securities; not an operating expense."/>
       <KpiCard label="Net cash movement" value={usd(kpis.netCashMovement,{sign:true})} valueClass={kpis.netCashMovement>=0?'text-pos':'text-neg'} sub={`${kpis.cashActivityCount.toLocaleString()} cash records · includes account transfers`} icon={<ArrowLeftRight size={20}/>} tile="purple" info="Inflows minus expenses, purchases and external funding withdrawals, plus net transfers between the accounts in view. Hiding rows never changes these totals."/>
     </div>
-    <div className="my-3 grid gap-2 text-xs sm:grid-cols-3"><div className="rounded-lg border border-border-soft p-3"><span className="text-muted">External funding</span><p className="num mt-1">{usd(kpis.fundingIn,{sign:true})} in · {usd(-kpis.fundingOut)} out</p></div><div className="rounded-lg border border-border-soft p-3"><span className="text-muted">Transfers between accounts in view</span><p className="num mt-1">{usd(kpis.internalNet,{sign:true})} net · {usd(kpis.internalIn)} in / {usd(kpis.internalOut)} out</p></div><div className="rounded-lg border border-border-soft p-3"><span className="text-muted">Awaiting classification</span><p className="num mt-1">{kpis.unresolvedCount} records · {usd(kpis.unresolvedCash,{sign:true})} unconfirmed cash</p></div></div>
-    <p className="mb-3 text-xs leading-5 text-faint">Cash↔margin journals are bookkeeping. Confirmed account transfers affect each account; both sides cancel when included together. External funding withdrawals are separate from expenses. {kpis.unresolvedCount>0?'Unresolved amounts remain visible and are excluded from confirmed totals until reviewed.':''}</p>
-    <TransferMatcher onSelect={setSelected}/>
-    <LedgerReconciliation from={from} to={to} onSelect={setSelected}/>
-
-    {desktop?<div className="card overflow-x-auto p-0"><table aria-label="Ledger transactions" className="w-full min-w-[800px] text-sm"><thead><tr className="border-b border-border-soft text-left text-xs text-muted"><th className="px-4 py-3">Date</th>{showAccount&&<th className="px-4 py-3">Account</th>}<th className="px-4 py-3">Category</th><th className="px-4 py-3">Symbol</th><th className="px-4 py-3">Description</th><th className="px-4 py-3 text-right">Cash impact</th><th className="px-4 py-3 text-right">Units</th><th className="px-4 py-3">Tags</th></tr></thead><tbody>{groups.map((g,index)=>{const open=isOpen(g.ym,index),limit=rowLimit[g.ym]??PAGE;return <Fragment key={g.ym}><tr className="border-b border-border-soft bg-surface-2/60"><td colSpan={showAccount?3:2} className="px-4 py-3"><button aria-expanded={open} aria-label={`${open?'Collapse':'Expand'} ${monthLabel(g.ym)}`} onClick={()=>toggleMonth(g.ym,open)} className="flex items-center gap-2 font-semibold"><ChevronDown size={15} className={clsx(!open&&'-rotate-90')}/>{monthLabel(g.ym)}<span className="font-normal text-faint">({g.count})</span></button></td><td colSpan={5} className="px-4 py-3">{monthTotals(g)}</td></tr>{open&&g.rows.slice(0,limit).map(t=><LedgerRow key={t.id} t={t} account={accName(t.accountId)} showAccount={showAccount} movement={ledgerMovement(t,internalIds)} cashKind={ledgerCashKind(t,internalIds)} label={ledgerCategory(t,internalIds)} onOpen={setSelected}/>)}{open&&g.rows.length>limit&&<tr><td colSpan={columns} className="p-3 text-center">{more(g.ym,g.rows.length)}</td></tr>}</Fragment>})}{!groups.length&&<tr><td colSpan={columns} className="px-4 py-10 text-center text-muted">No transactions match these filters.{view.internalCount>0&&!showInternal?' Turn on Show internal movements to see the hidden records.':''}</td></tr>}</tbody></table></div>:<div className="space-y-3" aria-label="Ledger transactions">{groups.map((g,index)=>{const open=isOpen(g.ym,index),limit=rowLimit[g.ym]??PAGE;return <section className="card overflow-hidden p-0" key={g.ym}><button aria-expanded={open} aria-label={`${open?'Collapse':'Expand'} ${monthLabel(g.ym)}`} onClick={()=>toggleMonth(g.ym,open)} className="w-full space-y-2 bg-surface-2/60 p-4 text-left"><span className="flex items-center gap-2 text-sm font-semibold"><ChevronDown size={15} className={clsx(!open&&'-rotate-90')}/>{monthLabel(g.ym)}<span className="text-faint">({g.count})</span></span>{monthTotals(g)}</button>{open&&g.rows.slice(0,limit).map(t=>{const movement=ledgerMovement(t,internalIds);return <div key={t.id} className="border-t border-border-soft p-4"><button onClick={()=>setSelected(t)} className="block w-full space-y-2 text-left"><span className="flex items-start justify-between gap-3"><span className="text-xs text-muted">{shortDate(t.date)} · {ledgerCategory(t,internalIds)}</span><span className={clsx('num shrink-0 font-semibold',movement||ledgerCashKind(t,internalIds)==='unresolved'?'text-muted':t.amount>0?'text-pos':t.amount<0?'text-neg':'text-faint')}>{usd(t.amount,{sign:true})}</span></span><span className="block text-sm leading-5">{t.description}</span><span className="flex flex-wrap gap-2 text-xs text-faint">{t.symbol&&<strong className="text-ink">{t.symbol}</strong>}{showAccount&&<span>{accName(t.accountId)}</span>}{t.units!==0&&<span>{qty(t.units)} units</span>}</span></button><div className="mt-2"><LedgerTags t={t}/></div></div>})}{open&&g.rows.length>limit&&<div className="p-3 text-center">{more(g.ym,g.rows.length)}</div>}</section>})}{!groups.length&&<div className="card py-10 text-center text-sm text-muted">No transactions match these filters.{view.internalCount>0&&!showInternal?' Turn on Show internal movements to see the hidden records.':''}</div>}</div>}
+    {desktop ? <div className="card overflow-x-auto p-0">
+      <table aria-label="Ledger transactions" className="w-full min-w-[920px] text-sm">
+        <thead><tr className="border-b border-border-soft text-left text-xs text-muted">
+          {['Date','Account','Category','Symbol','Description'].map(label=><th key={label} className="px-3 py-2.5 font-medium">{label}</th>)}
+          <th className="px-3 py-2.5 text-right font-medium">Cash impact</th>
+          <th className="px-3 py-2.5 text-right font-medium">Units</th>
+          <th className="px-3 py-2.5 font-medium">Tags</th>
+        </tr></thead>
+        <tbody>{groups.map((g,index)=>{
+          const open=isOpen(g.ym,index),limit=rowLimit[g.ym]??PAGE
+          return <Fragment key={g.ym}>
+            <tr className="border-b border-border-soft bg-surface-2/60">
+              <td colSpan={3} className="px-3 py-2.5"><button aria-expanded={open} aria-label={`${open?'Collapse':'Expand'} ${monthLabel(g.ym)}`} onClick={()=>toggleMonth(g.ym,open)} className="flex items-center gap-2 font-semibold"><ChevronDown size={15} className={clsx(!open&&'-rotate-90')}/>{monthLabel(g.ym)}<span className="font-normal text-faint">({g.count})</span></button></td>
+              <td colSpan={5} className="px-3 py-2.5">{monthTotals(g)}</td>
+            </tr>
+            {open&&g.rows.slice(0,limit).map(t=><LedgerRow key={t.id} t={t} account={accName(t.accountId)} movement={ledgerMovement(t,internalIds)} cashKind={ledgerCashKind(t,internalIds)} label={ledgerCategory(t,internalIds)} onOpen={setSelected}/>)}
+            {open&&g.rows.length>limit&&<tr><td colSpan={columns} className="p-3 text-center">{more(g.ym,g.rows.length)}</td></tr>}
+          </Fragment>
+        })}
+        {!groups.length&&<tr><td colSpan={columns} className="px-3 py-10 text-center text-muted">No transactions match these filters.{view.internalCount>0&&!showInternal?' Turn on Show internal movements to see the hidden records.':''}</td></tr>}
+        </tbody>
+      </table>
+    </div> : <div className="space-y-3" aria-label="Ledger transactions">
+      {groups.map((g,index)=>{
+        const open=isOpen(g.ym,index),limit=rowLimit[g.ym]??PAGE
+        return <section className="card overflow-hidden p-0" key={g.ym}>
+          <button aria-expanded={open} aria-label={`${open?'Collapse':'Expand'} ${monthLabel(g.ym)}`} onClick={()=>toggleMonth(g.ym,open)} className="w-full space-y-2 bg-surface-2/60 p-3 text-left"><span className="flex items-center gap-2 text-sm font-semibold"><ChevronDown size={15} className={clsx(!open&&'-rotate-90')}/>{monthLabel(g.ym)}<span className="text-faint">({g.count})</span></span>{monthTotals(g)}</button>
+          {open&&g.rows.slice(0,limit).map(t=>{
+            const movement=ledgerMovement(t,internalIds)
+            return <div key={t.id} className="border-t border-border-soft p-3">
+              <button onClick={()=>setSelected(t)} className="block w-full space-y-2 text-left">
+                <span className="flex items-start justify-between gap-3"><span className="text-xs text-muted">{shortDate(t.date)} · {ledgerCategory(t,internalIds)}</span><span className={clsx('num shrink-0 font-semibold',movement||ledgerCashKind(t,internalIds)==='unresolved'?'text-muted':t.amount>0?'text-pos':t.amount<0?'text-neg':'text-faint')}>{usd(t.amount,{sign:true})}</span></span>
+                <span className="block text-sm leading-5">{t.description}</span>
+                <span className="flex flex-wrap gap-2 text-xs text-faint">{t.symbol&&<strong className="text-ink">{t.symbol}</strong>}<span>{accName(t.accountId)}</span>{t.units!==0&&<span>{qty(t.units)} units</span>}</span>
+              </button>
+              <div className="mt-2"><LedgerTags t={t}/></div>
+            </div>
+          })}
+          {open&&g.rows.length>limit&&<div className="p-3 text-center">{more(g.ym,g.rows.length)}</div>}
+        </section>
+      })}
+      {!groups.length&&<div className="card py-10 text-center text-sm text-muted">No transactions match these filters.{view.internalCount>0&&!showInternal?' Turn on Show internal movements to see the hidden records.':''}</div>}
+    </div>}
     {groups.length>OPEN_MONTHS&&!filtering&&<p className="mt-2 text-right text-xs text-faint">Older months are collapsed. Select a month to expand it.</p>}
+    <details id="ledger-reconciliation" className="card mt-4 scroll-mt-24 p-0" open={reconciliationOpen} onToggle={e=>{if(e.target===e.currentTarget)setReconciliationOpen(e.currentTarget.open)}}>
+      <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Reconciliation &amp; transfers{kpis.unresolvedCount>0&&<span className="ml-2 text-xs font-normal text-muted">{kpis.unresolvedCount} pending</span>}</summary>
+      {reconciliationOpen&&<div className="border-t border-border-soft p-4">
+        <div className="mb-3 grid gap-2 text-xs sm:grid-cols-3"><div className="rounded-lg border border-border-soft p-3"><span className="text-muted">External funding</span><p className="num mt-1">{usd(kpis.fundingIn,{sign:true})} in · {usd(-kpis.fundingOut)} out</p></div><div className="rounded-lg border border-border-soft p-3"><span className="text-muted">Transfers between accounts in view</span><p className="num mt-1">{usd(kpis.internalNet,{sign:true})} net · {usd(kpis.internalIn)} in / {usd(kpis.internalOut)} out</p></div><div className="rounded-lg border border-border-soft p-3"><span className="text-muted">Awaiting classification</span><p className="num mt-1">{kpis.unresolvedCount} records · {usd(kpis.unresolvedCash,{sign:true})} unconfirmed cash</p></div></div>
+        <p className="mb-3 text-xs leading-5 text-faint">Cash↔margin journals are bookkeeping. Confirmed account transfers affect each account; both sides cancel when included together. External funding withdrawals are separate from expenses. {kpis.unresolvedCount>0?'Unresolved amounts remain visible and are excluded from confirmed totals until reviewed.':''}</p>
+        <TransferMatcher onSelect={setSelected}/>
+        <LedgerReconciliation from={from} to={to} onSelect={setSelected}/>
+      </div>}
+    </details>
     <details className="card mt-5 p-0" onToggle={e=>setToolsOpen(e.currentTarget.open)}><summary className="cursor-pointer p-4 text-sm font-semibold">Category tools & automatic rules</summary>{toolsOpen&&<div className="space-y-3 border-t border-border-soft p-4"><CategoryCleanup/><RulesPanel presetContains={search} matchCount={view.rows.length}/></div>}</details>
     <TransactionDrawer txn={selected} onClose={()=>setSelected(null)}/>
   </div>
@@ -340,7 +388,6 @@ function RulesPanel({ presetContains, matchCount }: { presetContains: string; ma
 function LedgerRow({
   t,
   account,
-  showAccount,
   movement,
   cashKind,
   label,
@@ -348,7 +395,6 @@ function LedgerRow({
 }: {
   t: Transaction
   account: string
-  showAccount:boolean
   movement:ReturnType<typeof ledgerMovement>
   cashKind:ReturnType<typeof ledgerCashKind>
   label:string
@@ -358,18 +404,18 @@ function LedgerRow({
     <tr
       onClick={() => onOpen(t)}
       tabIndex={0} aria-label={`View ${t.description} on ${shortDate(t.date)}`} onKeyDown={e=>{if(e.target===e.currentTarget&&(e.key==='Enter'||e.key===' ')){e.preventDefault();onOpen(t)}}}
-      className="cursor-pointer border-b border-border-soft hover:bg-surface-2/40 focus-visible:outline focus-visible:outline-brand"
+      className="h-[45px] cursor-pointer border-b border-border-soft hover:bg-surface-2/40 focus-visible:outline focus-visible:outline-brand"
     >
-      <td className="whitespace-nowrap px-4 py-3 text-muted">{shortDate(t.date)}</td>
-      {showAccount&&<td className="px-4 py-3 text-xs text-muted">{account}</td>}
-      <td className="px-4 py-3"><Badge>{label}</Badge></td>
-      <td className="px-4 py-3 font-semibold">{t.symbol ?? '—'}</td>
-      <td title={t.description} className="min-w-56 max-w-md px-4 py-3 leading-5 text-muted">{t.description}{(movement||cashKind==='unresolved')&&<div className="mt-1 text-xs text-faint">{cashKind==='unresolved'?'Pending classification · excluded from confirmed totals':movement==='Account transfer'?'Account cash movement · included in net cash total':'Bookkeeping · no economic cash impact'}</div>}</td>
-      <td className={clsx('num whitespace-nowrap px-4 py-3 text-right font-medium', movement||cashKind==='unresolved' ? 'text-muted' : t.amount > 0 ? 'text-pos' : t.amount < 0 ? 'text-neg' : 'text-faint')}>
+      <td className="whitespace-nowrap px-3 py-1.5 text-muted">{shortDate(t.date)}</td>
+      <td className="whitespace-nowrap px-3 py-1.5 text-xs text-muted">{account}</td>
+      <td className="px-3 py-1.5"><Badge>{label}</Badge></td>
+      <td className="px-3 py-1.5 font-semibold">{t.symbol ?? '—'}</td>
+      <td title={t.description} className="min-w-56 max-w-md px-3 py-1.5 text-muted"><div className="flex items-center gap-2"><span className="truncate">{t.description}</span>{(movement||cashKind==='unresolved')&&<span className="shrink-0 text-[11px] text-faint" title={cashKind==='unresolved'?'Pending classification · excluded from confirmed totals':movement==='Account transfer'?'Account cash movement · included in net cash total':'Bookkeeping · no economic cash impact'}>{cashKind==='unresolved'?'Pending':movement==='Account transfer'?'Account cash':'Bookkeeping'}</span>}</div></td>
+      <td className={clsx('num whitespace-nowrap px-3 py-1.5 text-right font-medium', movement||cashKind==='unresolved' ? 'text-muted' : t.amount > 0 ? 'text-pos' : t.amount < 0 ? 'text-neg' : 'text-faint')}>
         {t.amount === 0 ? usd(0) : usd(t.amount, { sign: true })}
       </td>
-      <td className="num px-4 py-3 text-right">{t.units ? qty(t.units) : '—'}</td>
-      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+      <td className="num px-3 py-1.5 text-right">{t.units ? qty(t.units) : '—'}</td>
+      <td className="px-3 py-1.5" onClick={(e) => e.stopPropagation()}>
         <LedgerTags t={t}/>
       </td>
     </tr>

@@ -32,24 +32,24 @@ export function KpiCard({
   valueClass?: string
 }) {
   return (
-    <div className="card group p-4 fadein transition-transform duration-200 hover:-translate-y-0.5 sm:p-5">
-      <div className="flex items-start justify-between">
+    <div className="card min-w-0 p-4 fadein">
+      <div className="flex items-center gap-2 text-xs text-muted">
         {icon && (
-          <div className={clsx('grid h-9 w-9 place-items-center rounded-xl opacity-90 ring-1 ring-white/[0.04] sm:h-10 sm:w-10', tileBg[tile])}>
+          <div className={clsx('grid h-6 w-6 shrink-0 place-items-center rounded [&_svg]:h-3.5 [&_svg]:w-3.5', tileBg[tile])}>
             {icon}
           </div>
         )}
+        <span className="font-medium">{label}</span>
         {info && (
           <span
             title={info}
-            className="grid h-5 w-5 cursor-help place-items-center rounded-full border border-border text-[10px] text-faint"
+            className="ml-auto grid h-4 w-4 shrink-0 cursor-help place-items-center rounded-full border border-border text-[10px] text-faint"
           >
             i
           </span>
         )}
       </div>
-      <div className="mt-4 text-[10px] font-medium uppercase tracking-[0.09em] text-muted sm:mt-5 sm:text-[11px]">{label}</div>
-      <div className={clsx('num mt-1.5 text-[20px] font-medium tracking-[-0.04em] sm:text-[25px]', valueClass)}>{value}</div>
+      <div className={clsx('num mt-2 break-words text-[18px] font-semibold tracking-[-0.025em] sm:text-[24px]', valueClass)}>{value}</div>
       {sub && <div className="mt-1 text-xs text-faint">{sub}</div>}
     </div>
   )
@@ -74,9 +74,9 @@ export function StatCard({
   className?: string
 }) {
   return (
-    <div className={clsx('card fadein p-4 sm:p-5', className)}>
+    <div className={clsx('card fadein p-4', className)}>
       <div className="flex items-start justify-between gap-3">
-        <div className="text-[10px] font-medium uppercase tracking-[0.09em] text-muted sm:text-[11px]">{label}</div>
+        <div className="text-xs font-medium text-muted">{label}</div>
         {right}
       </div>
       <div className={clsx('num mt-2 text-[19px] font-medium tracking-[-0.03em] sm:text-[22px]', valueClass)}>{value}</div>
@@ -105,18 +105,18 @@ export function PageHeader({
   right?: ReactNode
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
+    <div className="page-header mb-5 flex flex-wrap items-start justify-between gap-4 border-b border-border-soft pb-5">
       <div>
-        <h1 className="text-[29px] font-semibold tracking-[-0.035em] text-ink sm:text-[34px]">{title}</h1>
+        <h1 className="text-[24px] font-semibold tracking-[-0.025em] text-ink">{title}</h1>
         {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
       </div>
-      {right && <div className="flex items-center gap-2">{right}</div>}
+      {right && <div className="flex max-w-full flex-wrap items-center gap-2">{right}</div>}
     </div>
   )
 }
 
 const badgeStyle: Record<string, string> = {
-  Dividend: 'bg-[#123024] text-[#3fd88a]',
+  Dividend: 'bg-[#0b2a36] text-[#34bfda]',
   Contribution: 'bg-[#10233f] text-[#5aa2ff]',
   'W-2': 'bg-[#123024] text-[#7fe3b0]',
   Loan: 'bg-[#38240f] text-[#e7c88f]',
@@ -165,9 +165,9 @@ export function Button({
       onClick={onClick}
       disabled={disabled}
       className={clsx(
-        'inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-medium transition-all',
+        'inline-flex items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-medium transition-colors',
         variant === 'primary'
-          ? 'bg-gradient-to-b from-[#d1b574] to-[#a98747] text-[#111318] shadow-[0_6px_20px_rgba(169,135,71,0.18)] hover:brightness-110'
+          ? 'bg-brand text-[#111318] hover:brightness-110'
           : 'border border-border bg-white/[0.025] text-ink hover:border-[#c7a96b]/30 hover:bg-white/[0.05]',
         'disabled:cursor-not-allowed disabled:opacity-50',
         className,

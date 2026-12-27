@@ -122,7 +122,7 @@ export function PositionDrawer({
                   {pct(detail.m.dayChangePct * 100, { sign: true })}
                 </span>
               </div>
-              <button onClick={onClose} className="text-faint hover:text-ink">
+              <button onClick={onClose} aria-label="Close position details" className="text-faint hover:text-ink">
                 <X size={22} />
               </button>
             </div>
@@ -173,7 +173,7 @@ export function PositionDrawer({
                 valueClass={posNeg(detail.m.totalGain)}
               />
             </div>
-            <div className="mt-3 rounded-xl border border-border-soft bg-black/10 p-3 text-[10px] leading-5 text-faint"><strong className="text-muted">Calculation audit:</strong> market value = current API quantity × current API price. Unrealized gain = market value − (current quantity × statement/CSV/API average cost). Total return adds tracked dividends and realized gains.</div>
+            <div className="mt-3 rounded-xl border border-border-soft bg-black/10 p-3 text-[10px] leading-5 text-faint"><strong className="text-muted">Calculation audit:</strong> Market value = holding quantity × latest saved price. Unrealized gain = market value − tracked cost basis. Total return adds tracked dividends and realized gains.</div>
             {p.dataSource === 'statement' && p.costBasisStatement && <div className="mt-2 text-[10px] text-faint">Cost-basis source: <strong className="text-muted">{p.costBasisStatement.fileName}</strong> · {p.costBasisStatement.month} month-end · page {p.costBasisStatement.page}. Current price and quantity are kept separately.</div>}
             {p.dataSource !== 'statement' && detail.authority && <div className="mt-2 text-[10px] text-faint">Cost-basis snapshot: <strong className="text-muted">{detail.importEntry?.files.join(', ') ?? 'Schwab Positions CSV'}</strong> · imported {new Date(detail.authority.importedAt).toLocaleDateString()}</div>}
 

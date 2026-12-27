@@ -23,7 +23,7 @@ export function SnapshotStatusBar({ snapshots, status }: { snapshots: MonthlyBal
   const attention = status?.state === 'error' || status?.state === 'reconnect' || stale
   const title = status?.state === 'reconnect' ? 'Reconnect Schwab to resume snapshots' : attention ? 'Snapshot capture needs attention' : latest ? 'Automatic tracking' : 'Ready for automatic tracking'
   const detail = status?.state === 'reconnect' ? 'Saved history is retained.' : status?.state === 'error' ? 'The last capture failed. Saved history is retained.' : stale ? `Last saved ${shortDate(latest!)}. Sync to refresh.` : latest ? `Last saved ${shortDate(latest)} · nightly and on sync${status?.state === 'partial' ? ' · transaction review needed' : ''}` : 'Connect or sync Schwab to save your first balance.'
-  return <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[.06] bg-white/[.015] px-4 py-3">
+  return <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-border-soft px-3 py-2">
     <div className="flex items-center gap-3"><span className={`h-1.5 w-1.5 rounded-full ${attention ? 'bg-amber-300' : latest ? 'bg-emerald-400 shadow-[0_0_10px_#34d39955]' : 'bg-slate-500'}`}/><div><p className="text-xs font-medium text-ink">{title}</p><p className="mt-0.5 text-[11px] text-faint">{detail}</p></div></div>
     <Link to="/connections" className="inline-flex items-center gap-1 text-[11px] text-muted transition-colors hover:text-brand">{attention || !latest ? 'Manage connection' : 'Connection details'}<ArrowUpRight size={12}/></Link>
   </div>
@@ -32,19 +32,24 @@ export function SnapshotStatusBar({ snapshots, status }: { snapshots: MonthlyBal
 export function BalanceOverview({ equity, label, date, profit, funding, estimated, note, badge }: {
   equity?: number; label: string; date: string; profit?: number; funding?: number; estimated?: boolean; note: string; badge?: ReactNode
 }) {
-  return <section className="relative mb-5 overflow-hidden rounded-2xl border border-[#c7a96b]/20 bg-[radial-gradient(ellipse_at_top_right,rgba(199,169,107,0.10),transparent_65%),linear-gradient(135deg,#151b23,#0d1219)] p-5 sm:p-7">
-    <div className="absolute right-[-70px] top-[-100px] h-80 w-80 rounded-full border border-[#c7a96b]/[.06]" aria-hidden="true"/>
-    <div className="relative grid gap-6 lg:grid-cols-[1.2fr_1fr] lg:gap-10">
+  return <section className="card mb-4 overflow-hidden p-0" aria-label="Balance sheet">
+    <div className="grid gap-4 p-4 sm:grid-cols-3 sm:gap-6 sm:p-5">
       <div>
-        <div className="mb-5 flex flex-wrap items-center gap-3"><span className="flex items-center gap-2 text-[10px] font-medium uppercase tracking-[.18em] text-[#c7a96b]"><Wallet size={13}/>{label}</span>{badge}</div>
-        <div className="num text-[38px] font-medium leading-none tracking-[-.055em] text-[#f4eee1] sm:text-5xl">{equity == null ? '—' : usd(equity)}</div>
-        <p className="mt-3 text-xs text-muted">{date}</p>
+        <div className="mb-2 flex flex-wrap items-center gap-2"><span className="flex items-center gap-1.5 text-xs text-muted"><Wallet size={14}/>{label}</span>{badge}</div>
+        <div className="num text-2xl font-semibold tracking-tight">{equity == null ? '—' : usd(equity)}</div>
+        <p className="mt-1 text-[11px] text-faint">{date}</p>
       </div>
-      <div className="grid grid-cols-2 gap-5 border-t border-white/[.07] pt-5 lg:border-l lg:border-t-0 lg:pl-8 lg:pt-1">
-        <div><div className="mb-3 flex items-center gap-2 text-[10px] uppercase tracking-[.1em] text-muted"><Sparkles size={12}/>Investment result</div><div className={`num text-xl tracking-[-.035em] sm:text-2xl ${profit == null ? 'text-faint' : profit >= 0 ? 'text-pos' : 'text-neg'}`}>{profit == null ? '—' : usd(profit, { sign: true })}</div><p className="mt-2 text-[11px] leading-relaxed text-faint">{estimated ? 'Estimated · ' : ''}After deposits & withdrawals</p></div>
-        <div><div className="mb-3 text-[10px] uppercase tracking-[.1em] text-muted">Net funding</div><div className="num text-xl tracking-[-.035em] text-ink sm:text-2xl">{funding == null ? '—' : usd(funding, { sign: true })}</div><p className="mt-2 text-[11px] leading-relaxed text-faint">Deposits less withdrawals</p></div>
-        <p className="col-span-2 border-t border-white/[.06] pt-3 text-[11px] leading-relaxed text-muted">{note}</p>
+      <div className="border-t border-border-soft pt-3 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
+        <div className="mb-2 flex items-center gap-1.5 text-xs text-muted"><Sparkles size={14}/>Investment result</div>
+        <div className={`num text-2xl font-semibold tracking-tight ${profit == null ? 'text-faint' : profit >= 0 ? 'text-pos' : 'text-neg'}`}>{profit == null ? '—' : usd(profit, { sign: true })}</div>
+        <p className="mt-1 text-[11px] text-faint">{estimated ? 'Estimated · ' : ''}After deposits & withdrawals</p>
+      </div>
+      <div className="border-t border-border-soft pt-3 sm:border-l sm:border-t-0 sm:pl-5 sm:pt-0">
+        <div className="mb-2 text-xs text-muted">Net funding</div>
+        <div className="num text-2xl font-semibold tracking-tight">{funding == null ? '—' : usd(funding, { sign: true })}</div>
+        <p className="mt-1 text-[11px] text-faint">Deposits less withdrawals</p>
       </div>
     </div>
+    <p className="border-t border-border-soft px-4 py-2.5 text-[11px] leading-5 text-muted sm:px-5">{note}</p>
   </section>
 }

@@ -15,7 +15,9 @@ function fixture(enabled = true, option = false) {
   let previewStatus = 200
   let placementStatus = 201
   let brokerStatus = { status: 'PARTIALLY_FILLED', quantity: 2, filledQuantity: 1, remainingQuantity: 1 }
-  let liveAccount: unknown = { securitiesAccount: { currentBalances: { equity: 60000, maintenanceRequirement: 30000 }, positions: [{ instrument: { symbol: 'QQQ   270115P00600000', assetType: 'OPTION' }, longQuantity: 2 }] } }
+  let liveAccount: unknown = option
+    ? { securitiesAccount: { currentBalances: { equity: 60000, maintenanceRequirement: 30000 }, positions: [{ instrument: { symbol: 'QQQ   270115P00600000', assetType: 'OPTION' }, longQuantity: 2 }] } }
+    : { securitiesAccount: { type: 'MARGIN', currentBalances: { equity: 60000, liquidationValue: 60000, cashBalance: 1000, marginBalance: 0, buyingPower: 50000 }, positions: [] } }
   let complete = false
   let historyMissing = false
   let optionTreatment: string | undefined = 'FULLY_FUNDED'
@@ -25,6 +27,7 @@ function fixture(enabled = true, option = false) {
   let location = 'https://synthetic.test/orders/123'
   const deps: OrderDependencies = {
     appUrl: 'https://example.test', placementEnabled: enabled,
+    authorize: async () => true,
     accessToken: async () => { tokenCalls++; return 'synthetic-token' },
     accountHash: async () => 'synthetic-account',
     store: () => ({
@@ -232,7 +235,8 @@ void (async () => {
   const equity = fixture()
   const stockOrder = { ...order(), orderType: 'MARKET', orderLegCollection: [{ instruction: 'BUY', quantity: 10, instrument: { symbol: 'SYNTH', assetType: 'EQUITY' } }] }
   assert.equal((await equity.call('preview', { order: stockOrder })).status, 200)
-  assert.equal((await equity.call('place', { order: stockOrder })).status, 201)
+  assert.equal((await equity.call('place', { order: stockOrder })).body.error, 'equity_preflight_unverified', 'Market buys cannot enforce the reviewed maximum spend')
+  assert.equal(equity.submissions, 0)
   const close = fixture(true, true)
   await close.call('preview', { order: order('SELL_TO_CLOSE') })
   assert.equal((await close.call('place', { order: order('SELL_TO_CLOSE') })).body.error, 'option_preflight_unverified')

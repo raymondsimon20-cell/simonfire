@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.margin.test.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "outDir": "/tmp/simonfire-trading-session-tests"
+  },
+  "include": [
+    "test-trading-session.ts",
+    "../netlify/functions/lib/trading-auth.ts",
+    "../netlify/functions/schwab-trading-session.ts",
+    "../src/lib/trading-session.ts",
+    "../src/components/TradingUnlock.tsx"
+  ]
+}

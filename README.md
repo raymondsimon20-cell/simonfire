@@ -18,6 +18,8 @@ Allocation opens with a comparison of current and target bucket weights, bucket 
 
 **Rebalance Insights** feeds the calculator with six factors: discount to the selected 50/100/200-day SMA, issuer market-price total return over 12 or 24 months with reinvested distributions, market-price distribution rate, CEF NAV discount, account-specific Schwab maintenance, and catch-up to target size. Per-bucket weights total 100%; factor explanations show their rules, dates, sources and evidence coverage. Missing, stale or inapplicable evidence earns no points and its weight is not reassigned. Score weighting can be disabled while retaining eligibility and size-gap checks. Historical priority is not a probability of profit.
 
+Current and target allocation appear side by side. Expand a bucket to review each holding's value, yield, current weight, target and difference. Holding targets can be entered as a percentage of the bucket or portfolio; the saved target is always a share of its bucket. Blank means Auto: remaining weight is shared equally. Zero excludes that holding from new buys. Custom targets apply across sizing methods and cannot total more than 100% in a bucket. Unused capacity remains cash. Insights supports sortable evidence columns and 50/100/200-day SMA controls.
+
 **Evaluate a ticker** reads a held or new equity/fund's Schwab quote and price history. Confirm its bucket to include it in the destination account's calculator at its actual owned value, or zero for an unheld candidate. Research never creates owned shares. Saved include/exclude groups, minimum scores and **Focus Mode** apply across sizing methods. Focus selects the top eligible tickers across funded buckets and respects the tighter per-ticker size limit; unused bucket budgets remain cash.
 
 **Return, income, NAV & maintenance evidence** accepts documented entries or a validated JSON import. Returns require dated issuer periods and reinvested market-price methodology; NAV discounts require same-date price/NAV; maintenance requires the destination account's broker evidence. Imports remain labeled user-entered. Quotes expire after seven days, returns/income after 45 days, NAV after ten days and maintenance after seven days. The existing Schwab integration supplies quotes/history; it does not establish complete distribution history, issuer NAV, per-ticker maintenance or account DRIP elections. Source links and supported capabilities are shown in the app.
@@ -74,7 +76,9 @@ Allocation starts with a goal chooser for adding money, rebalancing, reviewing h
 
 Allocation includes individual-position protective-put scenarios and a portfolio proxy-hedge planner. The tools model contract coverage, premium cost, expiration payoff, scenario loss offsets, premium budgets, and roll timing. Available option-chain data supports contract ranking and order previews. Ranking requires a positive ask, an uncrossed bid/ask, and a future expiration. Contract identity must match the displayed strike and expiry before a portfolio plan can enter the queue. Replacement rolls preserve the existing contract quantity and account. Submitted orders become active hedges only after fill confirmation. Proxy beta and crash scenarios are planning assumptions; proxy protection does not guarantee a portfolio loss floor.
 
-Equity and option order requests go through Netlify Functions. Live placement is disabled unless `SCHWAB_ORDER_PLACEMENT_ENABLED` is exactly `true`. Planning a trade or copying a ticket does not submit it. Review account, contract, quantity, price, and broker preview before explicitly submitting an order.
+Equity and option order requests go through Netlify Functions. Live placement is disabled unless `SCHWAB_ORDER_PLACEMENT_ENABLED` is exactly `true`. A separate personal trading unlock is required for broker previews, submission and order-status requests. Set `SIMONFIRE_TRADING_KEY` to a unique random key of at least 24 characters; the app exchanges it for an expiring, secure HTTP-only session and never saves the key in browser storage. Planning a trade or copying a ticket does not submit it.
+
+The calculator's **Review** action opens the selected buy in **Schwab orders**. Equity buys use whole-share limit orders. Confirm the destination account, shares and limit, then request a Schwab preview before explicitly submitting. Edited orders or a changed plan invalidate previews, which expire after ten minutes. The server rechecks current account capacity and the 50% equity floor before submission. Batch review uses the same checks for each buy, stops on failure and does not automatically resubmit an uncertain order; check its status with Schwab first.
 
 ## Data and persistence
 
@@ -83,6 +87,8 @@ The full portfolio, transactions, statements and review decisions save in Indexe
 Shared records include transaction classifications and reviews, funding decisions, allocation targets, and the new scoring workspaces (weights, evidence, filters, Focus settings and research candidates), plus account DRIP notes and imported accounting authorities. These records are included in app backups. Older browser caches migrate only when no saved record exists; newer timestamps win per workspace or account election. Concurrent edits to the same workspace can replace that workspace; refresh shared settings to pull other-device edits. Device display settings, older calculator-input caches and AI-review caches remain local. Allocation shows local/shared save status and a retry action; other pages show actual save failures. A failed shared load keeps the device copy and blocks publishing it until the shared copy can be loaded. The app is a personal deployment; it does not currently provide a multi-user sign-in and per-user storage model.
 
 Device saves are serialized so older writes cannot finish over a newer edit. A pending or failed device save warns before leaving the page; errors retain the prior database copy and show a retry action. Browser data can still be removed by the browser or user, so exported and server backups remain important.
+
+Shared saves are also serialized and coalesced. After loading the shared copy, routine edits send only changed fields and changed review/workspace records, then verify the server's acknowledgement. Retained statement history is not resent with every review or target edit. Validation, server rejection, timeout and connection failures have distinct messages. A failed save retains the local copy and can be retried; shared success is shown only after confirmation.
 
 CSV/PDF parsing occurs in the browser. Imported records and preferences can subsequently be saved to the configured backend or included in backups; imports should not be treated as browser-only storage.
 
@@ -179,6 +185,8 @@ npm run test:transactions
 npm run test:income-performance
 npm run test:allocation
 npm run test:allocation-research
+npm run test:equity-orders
+npm run test:trading-session
 npm run test:ledger
 npm run test:ledger-reconciliation
 npm run test:portfolio-storage
@@ -199,6 +207,7 @@ Configure the variables listed in `.env.example`:
 - `SCHWAB_CALLBACK_URL` — must exactly match the callback registered with Schwab, normally `https://YOUR-SITE.netlify.app/.netlify/functions/schwab-callback`.
 - `APP_URL` — the exact public origin used for order-request checks.
 - `SCHWAB_ORDER_PLACEMENT_ENABLED` — keep `false` until live order placement is intentionally enabled.
+- `SIMONFIRE_TRADING_KEY` — unique random personal trading key, at least 24 characters; required to unlock previews and live orders. Keep it server-only and outside Git.
 - `NODE_VERSION` — the example uses `22`.
 
 After deployment, use Connections to authorize Schwab and sync. Expired authorization requires reconnection. Keep credentials and exported personal financial records out of Git.

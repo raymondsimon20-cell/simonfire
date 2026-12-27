@@ -7,6 +7,8 @@ import { accessToken, accountHash, API_BASE, fetchDailyCloses, env, json } from 
 
 import { validateSurvivalPolicy, type SurvivalPolicy } from '../../src/lib/survival-policy'
 import { optionPreflight } from './lib/option-preflight'
+import { schwabEquityCapacity, validEquityLimit } from '../../src/lib/equity-order-review'
+import { requireTradingSession } from './lib/trading-auth'
 
 type OrderRequest = {
   action?: 'preview' | 'place' | 'status'
@@ -63,6 +65,7 @@ function validateOrder(value: any) {
   if (value.orderType === 'LIMIT') {
     const price = Number(value.price)
     if (!Number.isFinite(price) || price <= 0 || price > 1_000_000) throw new Error('INVALID_PRICE')
+    if (isEquity && !validEquityLimit(value.price)) throw new Error('INVALID_PRICE')
     normalized.price = price.toFixed(2)
   }
   return normalized
@@ -85,6 +88,8 @@ async function schwabError(res: Response) {
 export interface OrderDependencies {
   appUrl: string
   placementEnabled: boolean
+  // Omitted authorization fails closed. Fixtures must explicitly authorize.
+  authorize?: (req: Request) => Promise<boolean>
   accessToken: typeof accessToken
   accountHash: typeof accountHash
   store: () => Pick<ReturnType<typeof getStore>, 'get' | 'setJSON'>
@@ -93,12 +98,33 @@ export interface OrderDependencies {
   fetchDailyCloses?: typeof fetchDailyCloses
 }
 
+async function equityPreflight(deps: OrderDependencies, hash: string, token: string, order: any) {
+  const issues: string[] = []
+  let maxOrderSpend: number | null = null
+  const spend = order.orderType === 'LIMIT' ? Number(order.price) * order.orderLegCollection[0].quantity : null
+  if (spend == null) issues.push('Use a limit order so the maximum purchase amount can be checked.')
+  try {
+    const response = await deps.fetch(`${API_BASE}/accounts/${encodeURIComponent(hash)}?fields=positions`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, cache: 'no-store',
+    })
+    if (!response.ok) throw new Error('balances unavailable')
+    const result = schwabEquityCapacity((await response.json()).securitiesAccount)
+    issues.push(...result.issues)
+    if (result.capacity) {
+      maxOrderSpend = result.capacity.maxOrderSpend
+      if (result.capacity.alreadyOverLimit || (spend != null && spend > maxOrderSpend + .000001)) issues.push('Order exceeds current broker buying power, cash, SMA, or the 50% minimum equity spending limit.')
+    }
+  } catch { issues.push('Fresh balances for the selected Schwab account are unavailable. No order can be placed.') }
+  return { executable: issues.length === 0 && maxOrderSpend != null && spend != null, checkedAt: deps.now(), spend, maxOrderSpend, issues }
+}
+
 export function createSchwabOrderHandler(deps: OrderDependencies) {
   return async (req: Request) => {
     if (req.method !== 'POST') return json({ ok: false, error: 'method_not_allowed' }, 405)
     if (!sameOrigin(req, deps.appUrl)) return json({ ok: false, error: 'forbidden' }, 403)
 
     try {
+      if (!await deps.authorize?.(req)) return json({ ok: false, error: 'trading_session_required' }, 401)
       const body = (await req.json()) as OrderRequest
       const action = body.action
       if (!body.accountId) return json({ ok: false, error: 'account_required' }, 400)
@@ -135,7 +161,7 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
       const orderStore = deps.store()
 
       if (action === 'preview') {
-        const preflight = isOption ? await optionPreflight(deps, hash, token, order, survivalPolicy!) : undefined
+        const preflight = isOption ? await optionPreflight(deps, hash, token, order, survivalPolicy!) : await equityPreflight(deps, hash, token, order)
         const res = await deps.fetch(`${API_BASE}/accounts/${encodeURIComponent(hash)}/previewOrder`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -144,19 +170,24 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
         if (!res.ok) return json({ ok: false, error: await schwabError(res) }, res.status)
         const text = await res.text()
         const preview = text ? (() => { try { return JSON.parse(text) } catch { return { message: text } } })() : {}
-        await orderStore.setJSON(`previews/${body.requestId}`, { digest, previewedAt: deps.now(), optionExecutable: preflight?.executable === true })
+        await orderStore.setJSON(`previews/${body.requestId}`, { digest, previewedAt: deps.now(), optionExecutable: isOption && preflight.executable === true, equityExecutable: !isOption && preflight.executable === true })
         return json({ ok: true, preview, preflight })
       }
 
       const preview: any = await orderStore.get(`previews/${body.requestId}`, { type: 'json' })
-      if (!preview || preview.digest !== digest || !Number.isFinite(preview.previewedAt) || deps.now() < preview.previewedAt || deps.now() - preview.previewedAt > 10 * 60_000)
+      if (!preview || preview.digest !== digest || !Number.isFinite(preview.previewedAt) || deps.now() < preview.previewedAt || deps.now() - preview.previewedAt >= 10 * 60_000)
         return json({ ok: false, error: 'preview_required' }, 409)
 
-      let placementPreflight: Awaited<ReturnType<typeof optionPreflight>> | undefined
+      let placementPreflight: Awaited<ReturnType<typeof optionPreflight>> | Awaited<ReturnType<typeof equityPreflight>> | undefined
       if (isOption) {
         const preflight = await optionPreflight(deps, hash, token, order, survivalPolicy!)
         if (!preflight.executable) return json({ ok: false, error: 'option_preflight_unverified', preflight }, 409)
         if (preview.optionExecutable !== true) return json({ ok: false, error: 'preview_required', preflight }, 409)
+        placementPreflight = preflight
+      } else {
+        const preflight = await equityPreflight(deps, hash, token, order)
+        if (!preflight.executable) return json({ ok: false, error: 'equity_preflight_unverified', preflight }, 409)
+        if (preview.equityExecutable !== true) return json({ ok: false, error: 'preview_required', preflight }, 409)
         placementPreflight = preflight
       }
 
@@ -200,6 +231,7 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
 export default (req: Request) => createSchwabOrderHandler({
   appUrl: env().appUrl,
   placementEnabled: process.env.SCHWAB_ORDER_PLACEMENT_ENABLED === 'true',
+  authorize: requireTradingSession,
   accessToken,
   accountHash,
   store: () => getStore('schwab-orders'),

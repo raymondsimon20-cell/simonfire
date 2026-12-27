@@ -1,5 +1,5 @@
 import {BUCKETS,type Bucket} from './buckets'
-import {EMPTY_ALLOCATION_WORKSPACE,type AllocationWorkspace} from './allocation-workspace'
+import {EMPTY_ALLOCATION_WORKSPACE,validateAllocationHoldingTargets,type AllocationWorkspace} from './allocation-workspace'
 import {evidenceKey,normalizeFactorWeights,validateEvidence,FACTORS,type FactorWeights} from './allocation-evidence'
 import {validateFilterGroup} from './allocation-filters'
 import {validateResearchCandidate} from './allocation-research'
@@ -35,6 +35,7 @@ export function validateAllocationWorkspace(raw:unknown,scope:string,now=Date.no
  if(!['return12m','return24m'].includes(r.returnWindow as string))throw new Error('Invalid total return window')
  if(!object(r.weights)||Object.keys(r.weights).some(b=>!BUCKETS.includes(b as Bucket)))throw new Error('Invalid bucket weights')
  const weights:AllocationWorkspace['weights']={}
+ const holdingTargets=validateAllocationHoldingTargets(r.holdingTargets)
  for(const bucket of BUCKETS){
   if(r.weights[bucket]===undefined)continue
   const w=r.weights[bucket]
@@ -54,7 +55,7 @@ export function validateAllocationWorkspace(raw:unknown,scope:string,now=Date.no
  const groups=r.groups.map(validateFilterGroup)
  if(new Set(groups.map(g=>g.name)).size!==groups.length)throw new Error('Duplicate filter group name')
  const active=r.active===null?null:validateFilterGroup(r.active)
- return {weights,evidence,candidates,groups,active,smaWindow:r.smaWindow as AllocationWorkspace['smaWindow'],returnWindow:r.returnWindow as AllocationWorkspace['returnWindow']}
+ return {weights,holdingTargets,evidence,candidates,groups,active,smaWindow:r.smaWindow as AllocationWorkspace['smaWindow'],returnWindow:r.returnWindow as AllocationWorkspace['returnWindow']}
 }
 function workspaceEntry(raw:unknown,key:string,now:number):SavedAllocationWorkspace{
  if(!object(raw))throw new Error('Invalid saved allocation workspace')

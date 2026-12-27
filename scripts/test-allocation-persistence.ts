@@ -65,3 +65,34 @@ const different={allocationWorkspaces:{'live:remote':entry}}
 assert.equal(prepareAllocationHydration(hundred,different,hundred,now).ok,false,'overflow hydration is a visible result, not a thrown React updater error')
 assert.equal(mergeAllocationRecordsForClient(different,hundred,now).ok,false,'overflow acknowledgement is a visible result without deleting local entries')
 assert.equal(Object.keys(hundred.allocationWorkspaces).length,100)
+
+
+
+const targetedWorkspace={...workspace,holdingTargets:{Growth:{'brk.b':60,VOO:0},CEFs:{ABSENT:25}}}
+const targetWorkspace=validateAllocationWorkspace(targetedWorkspace,'live:a',now)
+assert.deepEqual(targetWorkspace,{...valid,holdingTargets:{Growth:{BRKB:60,VOO:0},CEFs:{ABSENT:25}}},'validation preserves normalized holding targets, including zero and out-of-scope tickers')
+const legacyWorkspace={weights:workspace.weights,evidence:[],candidates:[],groups:[],active:null,smaWindow:200,returnWindow:'return12m'}
+assert.deepEqual(validateAllocationWorkspace(legacyWorkspace,'live:a',now),{...valid,holdingTargets:{}},'older workspaces default to no holding overrides')
+assert.deepEqual(validateAllocationWorkspace(targetWorkspace,'live:a',now),targetWorkspace,'target validation is idempotent')
+const invalidTargets:unknown[]=[null,[],{Unknown:{VOO:20}},{Growth:null},{Growth:[]},{Growth:{VOO:NaN}},{Growth:{VOO:Infinity}},{Growth:{VOO:-1}},{Growth:{VOO:101}},{Growth:{VOO:'25'}},{Growth:{VOO:60,QQQ:41}},{Growth:{VOO:25,voo:25}},{Growth:{'BRK.B':25,'BRK/B':25}},{Growth:{'bad ticker':25}},{Growth:{'':25}},{Growth:{'123':25}},{Growth:{['A'.repeat(16)]:25}}]
+for(const holdingTargets of invalidTargets)assert.throws(()=>validateAllocationWorkspace({...workspace,holdingTargets},'live:a',now),/holding|target|ticker|bucket/i)
+const manyTargets=Object.fromEntries(Array.from({length:250},(_,i)=>[`T${i}`,0]))
+assert.doesNotThrow(()=>validateAllocationWorkspace({...workspace,holdingTargets:{Growth:manyTargets}},'live:a',now),'250 targets are supported')
+const decimalTargets=Object.fromEntries(Array.from({length:250},(_,i)=>[`T${i}`,.4]))
+assert.doesNotThrow(()=>validateAllocationWorkspace({...workspace,holdingTargets:{Growth:decimalTargets}},'live:a',now),'decimal percentages totaling 100 remain valid at the target limit')
+assert.throws(()=>validateAllocationWorkspace({...workspace,holdingTargets:{Growth:manyTargets,CEFs:{EXTRA:0}}},'live:a',now),/250|target/i,'the target limit spans all buckets')
+assert.doesNotThrow(()=>validateAllocationWorkspace({...workspace,holdingTargets:{Growth:{VOO:100},CEFs:{VOO:100}}},'live:a',now),'target percentages and duplicate checks belong to each bucket')
+const targetEntry=stampAllocationWorkspace('live:a',targetWorkspace,entry,now)
+const targetRecords=validateAllocationRecords({allocationWorkspaces:{'live:a':targetEntry,'live:b':{updatedAt:entry.updatedAt,value:{...workspace,holdingTargets:{Growth:{VOO:10}}}}}},now)
+assert.deepEqual(validateAllocationRecords(JSON.parse(JSON.stringify(targetRecords)),now),targetRecords,'backup JSON retains targets in separate account scopes')
+assert.deepEqual(mergeAllocationRecords(targetRecords,saved,now).allocationWorkspaces,targetRecords.allocationWorkspaces,'stale workspaces cannot overwrite holding targets')
+const targetRestored=restoreAllocationRecords(targetRecords,saved,now)
+assert.deepEqual(targetRestored.allocationWorkspaces['live:a'].value,targetWorkspace,'explicit backup restore retains holding targets')
+assert.deepEqual(restoreAllocationRecords({},targetRecords,now),targetRecords,'older backups cannot erase target workspaces')
+const targetMemory=new Map<string,string>()
+const targetStorage:ReviewStorage={getItem:k=>targetMemory.get(k)??null,setItem:(k,v)=>{targetMemory.set(k,v)}}
+writeReviewCache(targetStorage,'simonfire.allocation.research.v1',{'sample:a':targetedWorkspace})
+assert.deepEqual(migrateAllocationCaches({},targetStorage,now).allocationWorkspaces['sample:a'].value,targetWorkspace,'cache migration retains target weights')
+const clearedTargetEntry=stampAllocationWorkspace('live:a',EMPTY_ALLOCATION_WORKSPACE,targetEntry,now)
+assert.deepEqual(mergeAllocationRecords(targetRecords,{allocationWorkspaces:{'live:a':clearedTargetEntry}},now).allocationWorkspaces['live:a'].value.holdingTargets,{},'cleared targets remain a newer saved edit')
+console.log('holding target persistence passed: validation, aliases, bounded input, account scopes, legacy defaults, merge, migration and backup')

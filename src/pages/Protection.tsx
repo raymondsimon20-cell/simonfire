@@ -10,6 +10,7 @@ import { usd, pct, intfmt, shortDate } from '../lib/format'
 import { PageHeader, Button } from '../components/ui'
 import { Modal } from '../components/Modal'
 import { SummaryMetric } from '../components/SummaryMetric'
+import { TradingUnlock } from '../components/TradingUnlock'
 import { schwabOrderStatus, schwabPlaceOption, schwabPreviewOption, schwabPutChain, type PutQuote } from '../lib/api'
 import clsx from 'clsx'
 import type { Account, HedgeRoll, Position } from '../lib/types'
@@ -325,6 +326,7 @@ function PutRollQueue({ positions, accounts, plan, onCompare, onProtectHolding, 
     <div className="mt-5 flex flex-wrap justify-center gap-2"><Button variant="primary" onClick={onCompare} disabled={!onCompare}>Protect the portfolio</Button><Button onClick={onProtectHolding} disabled={!onProtectHolding}>Protect a holding</Button></div>
   </div>
   return <div className="space-y-4">
+    {(queued.length > 0 || plan) && <TradingUnlock />}
     {!ordersOnly && !!livePuts.length && <div className="flex flex-wrap items-center justify-between gap-3"><h3 className="font-semibold">Puts you hold</h3><label className="text-xs text-muted">Flag for review <span className="ml-2 inline-flex items-center rounded-lg border border-border bg-surface-2 px-2"><input type="number" min="7" max="120" value={rollWindowDays} onChange={(event) => setRollWindowDays(Math.max(7, Math.min(120, Number(event.target.value) || 60)))} className="num w-12 bg-transparent py-1.5 text-right text-ink outline-none"/><span className="ml-1">days</span></span></label></div>}
     {!ordersOnly && !!queued.length && <div className="card p-4"><RollWorkflow rolls={queued} checked={Object.keys(putChecks).length > 0}/></div>}
     {!ordersOnly && !!livePuts.length && <div className="grid gap-3 lg:grid-cols-2">{livePuts.map((put) => <CurrentPutCard key={put.id} put={put} account={accounts.find((account) => account.id === put.accountId)} check={putChecks[put.id]} checking={recommending === put.id} now={quoteClock} rollWindowDays={rollWindowDays} onCheck={() => startRoll(put)} onCompare={onCompare}/>)}</div>}

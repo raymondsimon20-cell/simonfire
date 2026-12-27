@@ -3,6 +3,7 @@
 // gracefully and the UI falls back to CSV import.
 import type { ImportPayload } from './store'
 import {validateAllocationRecords} from './allocation-persistence'
+import {cleanTransactionOverrides} from './transaction-overrides'
 import type { AppData, HistoricalBalance, MonthlyBalanceSnapshot, SnapshotStatus } from './types'
 
 const FN = '/.netlify/functions'
@@ -18,7 +19,13 @@ export async function loadBalanceHistory(): Promise<{ snapshots: MonthlyBalanceS
 
 export type SharedPreferences = Pick<AppData, 'statementTransactions' | 'bucketOverrides' | 'tagRules' | 'symbolRules' | 'targetAlloc' | 'keepList' | 'soldSymbols' | 'incomePlan' | 'spendingExclusions' | 'realizedPlOverrides' | 'csvPositionAuthority' | 'csvTransactionAuthority' | 'importHistory' | 'freshnessThresholds' | 'savedTransactionViews' | 'transactionOverrides' | 'accountOpenMonths' | 'allocationWorkspaces' | 'holdingReferenceElections'> & { historicalBalances?: HistoricalBalance[] }
 
-export type SharedPreferencesResult = {ok:true;preferences:SharedPreferences|null}|{ok:false;error:string}
+export type SharedPreferencesResult = {ok:true;preferences:SharedPreferences|null}|{ok:false;error:string;reason?:'http'|'timeout'|'network'|'validation'|'acknowledgement';status?:number;retryable?:boolean}
+function samePreferenceValue(a:unknown,b:unknown):boolean{
+  if(a===b)return true
+  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false
+  const left=a as Record<string,unknown>,right=b as Record<string,unknown>,keys=Object.keys(left)
+  return keys.length===Object.keys(right).length&&keys.every(key=>Object.hasOwn(right,key)&&samePreferenceValue(left[key],right[key]))
+}
 export async function loadSharedPreferencesResult(fetcher:typeof fetch=fetch):Promise<SharedPreferencesResult>{
   try{
     const response=await fetcher(`${FN}/preferences`,{cache:'no-store',signal:AbortSignal.timeout(15000)})
@@ -28,22 +35,115 @@ export async function loadSharedPreferencesResult(fetcher:typeof fetch=fetch):Pr
   }catch{return {ok:false,error:'Shared settings are unavailable. Your local settings are kept; retry when connected.'}}
 }
 export async function saveSharedPreferencesResult(preferences:SharedPreferences,fetcher:typeof fetch=fetch):Promise<SharedPreferencesResult>{
+  let requested:ReturnType<typeof validateAllocationRecords>
+  try{requested=validateAllocationRecords(preferences)}catch(e){return {ok:false,reason:'validation',retryable:false,error:`Shared settings failed validation: ${e instanceof Error?e.message:'invalid allocation settings'}. Your local copy is kept.`}}
   try{
-    const response=await fetcher(`${FN}/preferences`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(preferences),signal:AbortSignal.timeout(15000)})
+    // PATCH is deliberately distinct from legacy PUT: an older function must
+    // fail explicitly rather than reset omitted preferences to its defaults.
+    const signal=AbortSignal.timeout(15000)
+    const response=await fetcher(`${FN}/preferences`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(preferences),signal})
     const body=await response.json().catch(()=>null)
-    if(!response.ok||body?.ok!==true||!body.preferences||typeof body.preferences!=='object'||Array.isArray(body.preferences))return {ok:false,error:typeof body?.error==='string'?`Shared settings were not saved: ${body.error}`:'Shared settings were not saved. Your local copy is kept; retry syncing.'}
-    const requested=validateAllocationRecords(preferences),acknowledged=validateAllocationRecords(body.preferences)
+    if(signal.aborted)throw signal.reason
+    if(!response.ok){
+      const detail=response.status===413?'The shared update is too large.':response.status===409?'Another device changed shared settings; retry saving.':response.status===503?'Shared storage is temporarily unavailable.':response.status===405?'Update the deployed preferences function to support smaller shared saves.':typeof body?.error==='string'?body.error:'The server rejected the shared update.'
+      return {ok:false,reason:'http',status:response.status,retryable:[408,409,429,500,502,503,504].includes(response.status),error:`Shared settings were not saved (HTTP ${response.status}). ${detail} Your local copy is kept.`}
+    }
+    const unconfirmed=():SharedPreferencesResult=>({ok:false,reason:'acknowledgement',retryable:false,error:'Shared save did not confirm the submitted settings. Update the deployed preferences function and retry. Your local copy is kept.'})
+    if(body?.ok!==true||!body.preferences||typeof body.preferences!=='object'||Array.isArray(body.preferences)||Object.keys(preferences).some(field=>!Object.hasOwn(body.preferences,field)))return unconfirmed()
+    let acknowledged:ReturnType<typeof validateAllocationRecords>
+    try{acknowledged=validateAllocationRecords(body.preferences)}catch{return unconfirmed()}
     for(const field of ['allocationWorkspaces','holdingReferenceElections'] as const)for(const [key,entry] of Object.entries(requested[field])){
       const saved=acknowledged[field][key]
-      if(!saved||Date.parse(saved.updatedAt)<Date.parse(entry.updatedAt))return {ok:false,error:'Shared save did not confirm allocation settings. Update the deployed preferences function and retry.'}
+      if(!saved||Date.parse(saved.updatedAt)<Date.parse(entry.updatedAt)||(saved.updatedAt===entry.updatedAt&&!samePreferenceValue(saved.value,entry.value)))return unconfirmed()
+    }
+    const reviews=cleanTransactionOverrides(body.preferences.transactionOverrides)
+    for(const [key,entry] of Object.entries(preferences.transactionOverrides??{})){
+      const saved=reviews[key]
+      if(!saved||Date.parse(saved.updatedAt)<Date.parse(entry.updatedAt)||(Date.parse(saved.updatedAt)===Date.parse(entry.updatedAt)&&!samePreferenceValue(saved,entry)))return unconfirmed()
     }
     return {ok:true,preferences:body.preferences}
-  }catch{return {ok:false,error:'Shared settings were not saved. Your local copy is kept; retry when connected.'}}
+  }catch(e){
+    const timeout=e instanceof Error&&(e.name==='TimeoutError'||e.name==='AbortError')
+    return {ok:false,reason:timeout?'timeout':'network',retryable:true,error:timeout?'Shared save timed out after 15 seconds; the server may still finish it. Your local copy is kept; retry saving.':'Shared settings could not reach the server. Your local copy is kept; retry when connected.'}
+  }
 }
 export async function loadSharedPreferences():Promise<SharedPreferences|null>{
   const result=await loadSharedPreferencesResult();return result.ok?result.preferences:null
 }
 export async function saveSharedPreferences(preferences:SharedPreferences):Promise<boolean>{return (await saveSharedPreferencesResult(preferences)).ok}
+
+type SharedSaveState={shared:'saving'|'saved'|'error';message?:string;lastSyncedAt?:string}
+interface SharedSaveQueueOptions {
+  save?:(preferences:SharedPreferences)=>Promise<SharedPreferencesResult>
+  onState:(state:SharedSaveState)=>void
+  onAcknowledged:(preferences:SharedPreferences)=>void|string
+  debounceMs?:number
+  retryDelays?:number[]
+}
+type PreferenceSnapshot={preferences:SharedPreferences;encoded:Map<string,string|undefined>}
+const preferenceSnapshot=(preferences:SharedPreferences):PreferenceSnapshot=>({preferences,encoded:new Map(Object.entries(preferences).map(([field,value])=>[field,JSON.stringify(value)]))})
+const sameSnapshot=(a:PreferenceSnapshot,b:PreferenceSnapshot)=>a.encoded.size===b.encoded.size&&[...a.encoded].every(([field,value])=>b.encoded.get(field)===value)
+function preferencePatch(baseline:PreferenceSnapshot,next:PreferenceSnapshot):SharedPreferences{
+  const patch:Record<string,unknown>={}
+  for(const [field,encoded] of next.encoded){
+    if(baseline.encoded.get(field)===encoded)continue
+    const value=next.preferences[field as keyof SharedPreferences]
+    if(['transactionOverrides','allocationWorkspaces','holdingReferenceElections'].includes(field)){
+      const old=(baseline.preferences[field as keyof SharedPreferences]??{}) as Record<string,unknown>
+      const changed=Object.fromEntries(Object.entries(value??{}).filter(([key,entry])=>!samePreferenceValue(old[key],entry)))
+      if(Object.keys(changed).length)patch[field]=changed
+    }else patch[field]=value
+  }
+  return patch as SharedPreferences
+}
+/** One request at a time, independent of React effect cleanup. Keep the newest
+ * immutable local snapshot and compare against the last confirmed local values;
+ * authoritative ACKs never become a replacement financial ledger. */
+export function createSharedPreferencesSaveQueue(options:SharedSaveQueueOptions){
+  const save=options.save??saveSharedPreferencesResult,debounce=options.debounceMs??350,retries=options.retryDelays??[1000,3000]
+  let baseline=preferenceSnapshot({}),latest:PreferenceSnapshot|null=null,enabled=false,generation=0,failures=0
+  let timer:ReturnType<typeof setTimeout>|undefined,running:Promise<void>|undefined
+  const clearTimer=()=>{if(timer!==undefined)clearTimeout(timer);timer=undefined}
+  const saved=()=>options.onState({shared:'saved',lastSyncedAt:new Date().toISOString()})
+  const schedule=(delay:number)=>{clearTimer();timer=setTimeout(run,delay)}
+  function run(){
+    timer=undefined
+    if(!enabled||running||!latest)return
+    const submitted=latest,patch=preferencePatch(baseline,submitted),version=generation
+    if(!Object.keys(patch).length){baseline=submitted;saved();return}
+    options.onState({shared:'saving'})
+    let nextDelay:number|undefined
+    running=(async()=>{
+      const result=await save(patch).catch(():SharedPreferencesResult=>({ok:false,error:'Shared settings could not reach the server. Your local copy is kept.',reason:'network',retryable:true}))
+      if(!enabled||version!==generation)return
+      if(!result.ok){
+        options.onState({shared:'error',message:result.error})
+        failures++
+        if(result.retryable&&failures<=retries.length)nextDelay=retries[failures-1]
+        else if(latest&&!sameSnapshot(latest,submitted))nextDelay=debounce
+        return
+      }
+      const error=options.onAcknowledged(result.preferences??{})
+      if(error){options.onState({shared:'error',message:error});return}
+      baseline=submitted;failures=0
+      if(latest&&Object.keys(preferencePatch(baseline,latest)).length){options.onState({shared:'saving'});nextDelay=debounce}
+      else saved()
+    })().finally(()=>{running=undefined;if(enabled&&version===generation&&nextDelay!==undefined)schedule(nextDelay)})
+  }
+  return {
+    // Hydration/retry waits for the outstanding request instead of racing it.
+    async pause(){enabled=false;generation++;clearTimer();await running},
+    resume(preferences:SharedPreferences){baseline=preferenceSnapshot(preferences);latest=null;failures=0;enabled=true},
+    enqueue(preferences:SharedPreferences){
+      const snapshot=preferenceSnapshot(preferences)
+      if(latest&&sameSnapshot(latest,snapshot))return
+      latest=snapshot;failures=0
+      if(!enabled)return
+      if(running||Object.keys(preferencePatch(baseline,snapshot)).length)options.onState({shared:'saving'})
+      if(!running)schedule(debounce)
+    },
+  }
+}
 
 export interface BackupMetadata { id: string; createdAt: string; reason: string; positions: number; transactions: number }
 export async function saveBackup(data: AppData, reason = 'Automatic daily backup'): Promise<boolean> {
@@ -174,6 +274,7 @@ async function orderRequest(body: Record<string, unknown>): Promise<SchwabOrderR
       body: JSON.stringify(body),
     })
     const data = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }))
+    if (data.error === 'trading_session_required') return { ok: false, error: 'Unlock trading before requesting a Schwab preview, placing an order, or checking order status.' }
     return data as SchwabOrderResult
   } catch {
     return { ok: false, error: 'unreachable' }

@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.protection.test.json",
+  "compilerOptions": { "outDir": "/tmp/simonfire-equity-order-tests" },
+  "include": ["test-equity-orders.ts", "test-allocation-orders-ui.ts"]
+}

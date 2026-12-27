@@ -3,12 +3,12 @@ import {handlePreferences} from '../netlify/functions/preferences'
 import {EMPTY_ALLOCATION_WORKSPACE} from '../src/lib/allocation-workspace'
 const now=Date.now(),newer=new Date(now-1000).toISOString(),older=new Date(now-60000).toISOString()
 let data:any={allocationWorkspaces:{'live:all':{updatedAt:newer,value:EMPTY_ALLOCATION_WORKSPACE}},holdingReferenceElections:{},transactionOverrides:{}}
-let etag=1,conflict=false
+let etag=1,conflict=false,conflictEdit:(()=>void)|undefined
 const storage={
  get:async()=>structuredClone(data),
  getWithMetadata:async()=>({data:structuredClone(data),etag:String(etag)}),
  setJSON:async(_key:string,next:unknown,options:any)=>{
-  if(conflict){conflict=false;data.allocationWorkspaces['imported:all']={updatedAt:newer,value:EMPTY_ALLOCATION_WORKSPACE};etag++;return {modified:false}}
+  if(conflict){conflict=false;data.allocationWorkspaces['imported:all']={updatedAt:newer,value:EMPTY_ALLOCATION_WORKSPACE};conflictEdit?.();etag++;return {modified:false}}
   if(options.onlyIfMatch!==String(etag))return {modified:false}
   data=structuredClone(next);etag++;return {modified:true}
  },
@@ -32,6 +32,43 @@ async function main(){
  assert.equal((await response.json()).preferences.allocationWorkspaces['live:all'].value.smaWindow,200)
  assert.equal((await handlePreferences(request([]),storage)).status,400)
  assert.equal((await handlePreferences(new Request('https://local/preferences',{method:'POST'}),storage)).status,405)
- console.log('allocation shared preferences: old clients, stale writes, authoritative ACK, atomic validation and ETag retry passed')
+ const targets={Growth:{VOO:60,QQQ:0}}
+ data.allocationWorkspaces['live:all']={updatedAt:older,value:{...EMPTY_ALLOCATION_WORKSPACE,holdingTargets:targets}}
+ const legacyWorkspace:any={...EMPTY_ALLOCATION_WORKSPACE,smaWindow:100};delete legacyWorkspace.holdingTargets
+ response=await handlePreferences(request({allocationWorkspaces:{'live:all':{updatedAt:newer,value:legacyWorkspace}}}),storage)
+ assert.equal(response.status,200)
+ assert.deepEqual(data.allocationWorkspaces['live:all'].value.holdingTargets,targets,'an old tab editing weights must not erase custom holding targets')
+ const newest=new Date(now).toISOString()
+ response=await handlePreferences(request({allocationWorkspaces:{'live:all':{updatedAt:newest,value:{...legacyWorkspace,holdingTargets:{}}}}}),storage)
+ assert.equal(response.status,200)
+ assert.deepEqual(data.allocationWorkspaces['live:all'].value.holdingTargets,{},'explicit empty targets are an intentional clear')
+ data.allocationWorkspaces['live:all']={updatedAt:older,value:{...EMPTY_ALLOCATION_WORKSPACE,holdingTargets:targets}}
+ conflict=true;conflictEdit=()=>{data.allocationWorkspaces['live:all']={updatedAt:newer,value:{...EMPTY_ALLOCATION_WORKSPACE,holdingTargets:{Growth:{VOO:75}}}}}
+ response=await handlePreferences(request({allocationWorkspaces:{'live:all':{updatedAt:newest,value:legacyWorkspace}}}),storage)
+ assert.equal(response.status,200)
+ assert.deepEqual(data.allocationWorkspaces['live:all'].value.holdingTargets,{Growth:{VOO:75}},'legacy target preservation must re-read the latest workspace after a CAS conflict')
+ conflictEdit=undefined
+ // A PATCH may acknowledge just its submitted fields; existing ledgers and
+ // unrelated preferences must survive without being resent or re-cleaned.
+ data.statementTransactions=[{accountMask:'1234',month:'2026-01',importedAt:older,complete:true,issues:[],fileName:'synthetic',transactions:[]}]
+ data.transactionOverrides={retained:{updatedAt:older,review:{reviewedAt:older,fingerprint:'retained review'}}}
+ data.historicalBalances=[{id:'retained history',accountMask:'1234',month:'2026-01',closingEquity:100,importedAt:older}]
+ data.keepList=['VOO'];data.tagRules=[{id:'retained rule'}]
+ const ledgerBefore=structuredClone(data)
+ response=await handlePreferences(new Request('https://local/preferences',{method:'PATCH',body:JSON.stringify({targetAlloc:{Growth:60}})}),storage)
+ assert.equal(response.status,200,'small shared edits use PATCH to avoid sending the entire ledger')
+ assert.deepEqual((await response.json()).preferences,{targetAlloc:{Growth:60}},'PATCH returns an authoritative acknowledgement of the submitted fields only')
+ for(const field of ['statementTransactions','transactionOverrides','historicalBalances','keepList','tagRules'])assert.deepEqual(data[field],ledgerBefore[field],`PATCH retains omitted ${field}`)
+ response=await handlePreferences(new Request('https://local/preferences',{method:'PATCH',body:JSON.stringify({transactionOverrides:{newReview:{updatedAt:newer,review:{reviewedAt:newer,fingerprint:'new review'}}}})}),storage)
+ assert.equal(response.status,200)
+ assert.deepEqual(Object.keys((await response.json()).preferences.transactionOverrides),['newReview'],'a review ACK does not retransmit all prior reviews')
+ assert.ok(data.transactionOverrides.retained.review);assert.ok(data.transactionOverrides.newReview.review)
+ // The request cleaner bounds incoming rows. It must never truncate the stored
+ // union when a small new review is merged into an already larger history.
+ data.transactionOverrides=Object.fromEntries(Array.from({length:20001},(_,i)=>[`review-${i}`,{updatedAt:older,review:{reviewedAt:older,fingerprint:`review ${i}`}}]))
+ response=await handlePreferences(new Request('https://local/preferences',{method:'PATCH',body:JSON.stringify({transactionOverrides:{added:{updatedAt:newer,review:{reviewedAt:newer,fingerprint:'added'}}}})}),storage)
+ assert.equal(response.status,200)
+ assert.equal(Object.keys(data.transactionOverrides).length,20002,'a new review must retain every previously saved review, including records beyond the input cleaner limit')
+ console.log('allocation shared preferences: compact PATCH ACKs, retained ledgers/reviews, legacy targets, explicit clears, atomic validation and CAS remerge passed')
 }
 void main().catch(e=>{console.error(e);process.exitCode=1})

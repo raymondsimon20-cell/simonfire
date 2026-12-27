@@ -4,7 +4,7 @@ import type { Bucket } from '../src/lib/buckets'
 import { contributionBudget } from '../src/lib/contribution-budget'
 import { spendingExclusionKey } from '../src/lib/spending'
 import type { Account, Transaction, Position } from '../src/lib/types'
-import { balanceAllocationTargets, allocationBucketBudgets, rankAllocationHoldings, allocationUsableBudget } from '../src/lib/allocation-engine'
+import { balanceAllocationTargets, allocationBucketBudgets, rankAllocationHoldings, allocationUsableBudget, resolveAllocationHoldingWeights } from '../src/lib/allocation-engine'
 
 const normalized=balanceAllocationTargets({Growth:1,CEFs:1,'High Yield':1,Leveraged:0})!
 assert.deepEqual(normalized,{Growth:33.4,CEFs:33.3,'High Yield':33.3,Leveraged:0})
@@ -196,3 +196,78 @@ const modest=revalueAllocationPositions(valued,[{symbol:'HELD',price:95}])
 const hardCapped=allocationModeledAccounts([{...brokerAccount,buyingPower:12000,sma:7000}],valued,modest)[0]
 assert.equal(marginCapacity(hardCapped,95000)?.maxOrderSpend,7000,'SMA remains a hard cap after equity repricing')
 assert.equal(marginCapacity({...hardCapped,buyingPower:5000},95000)?.maxOrderSpend,5000,'buying power remains a hard cap')
+
+
+
+// Holding targets are percentages of the post-contribution bucket, not of the
+// order budget. Every sizing mode must stop at those targets.
+const targetBudget={...budgets,Growth:1000}
+const targetHoldings={...holdings,Growth:[row('A',0,10,100),row('B',0,10,100)]}
+const targetCases=[
+ {name:'unequal explicit targets',targets:{A:80,B:20},spend:[['A',800],['B',200]]},
+ {name:'a zero target pauses buys',targets:{A:0},spend:[['B',1000]]},
+ {name:'fully specified targets below 100 leave cash',targets:{A:40,B:20},spend:[['A',400],['B',200]]},
+ {name:'out-of-scope targets reserve their weight',targets:{ABSENT:40},spend:[['A',300],['B',300]]},
+] as const
+for(const sizing of ['priority','gaps','equal','trend'] as const){
+ for(const test of targetCases){
+  const policy={maxHoldingWeightPct:100,holdingTargets:{Growth:test.targets}}
+  assert.deepEqual(allocationOrders(targetBudget,targetHoldings,true,sizing,policy).map(r=>[r.symbol,r.spend]),test.spend,`${sizing}: ${test.name}`)
+ }
+ const partialPolicy={maxHoldingWeightPct:100,holdingTargets:{Growth:{A:60}}}
+ const three={...targetHoldings,Growth:[...targetHoldings.Growth,row('C',0,10,100)]}
+ assert.deepEqual(allocationOrders(targetBudget,three,true,sizing,partialPolicy).map(r=>[r.symbol,r.spend]),[['A',600],['B',200],['C',200]],`${sizing}: unspecified holdings split the remainder equally`)
+ const invested={...targetHoldings,Growth:[row('A',700,10,100),row('B',100,10,100)]}
+ const investedPolicy={maxHoldingWeightPct:100,holdingTargets:{Growth:{A:80,B:20}}}
+ assert.deepEqual(allocationOrders({...budgets,Growth:200},invested,true,sizing,investedPolicy).map(r=>[r.symbol,r.spend]),[['A',100],['B',100]],`${sizing}: targets include existing bucket assets`)
+ const duplicate={...targetHoldings,Growth:[row('BRK.B',100,10,100),row('BRK/B',100,10,100),row('B',0,10,100)]}
+ const duplicatePolicy={maxHoldingWeightPct:100,holdingTargets:{Growth:{brkb:50,B:50}}}
+ assert.deepEqual(allocationOrders({...budgets,Growth:800},duplicate,true,sizing,duplicatePolicy).map(r=>[r.symbol,r.spend]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))),[['B',500],['BRK.B',300]],`${sizing}: aliases share one holding target`)
+ const filteredPolicy={maxHoldingWeightPct:100,holdingTargets:{Growth:{A:80,B:20}},allowedSymbols:['B']}
+ assert.deepEqual(allocationOrders(targetBudget,targetHoldings,true,sizing,filteredPolicy).map(r=>[r.symbol,r.spend]),[['B',200]],`${sizing}: filters do not redistribute excluded target weight`)
+ const defaults={maxHoldingWeightPct:100,holdingTargets:{}}
+ assert.deepEqual(allocationOrders(budgets,holdings,true,sizing,defaults),allocationOrders(budgets,holdings,true,sizing,{maxHoldingWeightPct:100}),'empty targets retain legacy sizing')
+}
+const targetScoring={weightsByBucket:{Growth:{sma:0,totalReturn:0,income:0,nav:0,maintenance:0,catchUp:100}},evidence:[],snapshots:{},accountId:'a',holdingTargets:{Growth:{A:80,B:20}}}
+const targetRank=rankAllocationHoldings({...targetHoldings,Growth:[row('A',700,10,100),row('B',100,10,100)]},{...budgets,Growth:200},100,{},targetScoring)
+assert.deepEqual(targetRank.Growth.map(r=>[r.symbol,r.priorityGap,r.priorityFactors?.catchUp,r.factorScore?.factors.catchUp.score]),[['A',100,12.5,12.5],['B',100,50,50]],'ranking and six-factor catch-up use custom post-contribution targets')
+const pausedScoring={...targetScoring,holdingTargets:{Growth:{A:0}}}
+const pausedRank=rankAllocationHoldings(targetHoldings,targetBudget,100,{},pausedScoring)
+assert.equal(pausedRank.Growth[0].priorityGap,0)
+assert.equal(pausedRank.Growth[0].priorityFactors?.catchUp,0)
+assert.equal(pausedRank.Growth[0].factorScore?.factors.totalReturn.score,null,'targets cannot turn unknown evidence into a known score')
+for(const whole of [false,true])for(const sizing of ['priority','gaps','equal','trend'] as const){
+ const policy={maxHoldingWeightPct:100,holdingTargets:{Growth:{A:33,B:27,ABSENT:40}}}
+ const uneven={...targetHoldings,Growth:[row('A',0,7,100),row('B',0,13,100)]}
+ const orders=allocationOrders({...budgets,Growth:103},uneven,whole,sizing,policy)
+ assert.ok(orders.reduce((s,r)=>s+r.spend,0)<=61.8+1e-8,'reserved weights and rounding never invent funding')
+ for(const order of orders){assert.ok(order.spend<=(order.symbol==='A'?33.99:27.81)+1e-8);assert.equal(order.spend,order.price*order.shares);if(whole)assert.ok(Number.isInteger(order.shares))}
+ const crossBucket={Growth:[row('A',200,10,100),row('B',800,10,100)],CEFs:[row('A',200,10,100),row('C',800,10,100)],'High Yield':[],Leveraged:[]}
+ const capPolicy={maxHoldingWeightPct:25,holdingTargets:{Growth:{A:100},CEFs:{A:100}}}
+ const cappedOrders=allocationOrders({...budgets,Growth:500,CEFs:500},crossBucket,whole,sizing,capPolicy)
+ const spent=cappedOrders.reduce((s,r)=>s+r.spend,0)
+ assert.ok(400+spent<=(2000+spent)*.25+1e-8,'custom targets keep the global ticker ceiling across buckets')
+}
+assert.deepEqual(resolveAllocationHoldingWeights(['brk.b','BRK/B','A','B'],{BRKB:60}),{BRKB:60,A:20,B:20},'the resolver counts normalized tickers once')
+assert.deepEqual(resolveAllocationHoldingWeights(['A','B'],{A:0,ABSENT:40}),{A:0,ABSENT:40,B:60},'zero and absent explicit weights are retained')
+assert.deepEqual(resolveAllocationHoldingWeights(['A','B'],{A:40,B:20}),{A:40,B:20},'the resolver does not normalize an unassigned remainder')
+assert.deepEqual(resolveAllocationHoldingWeights(['A','B']),{A:50,B:50})
+assert.deepEqual(resolveAllocationHoldingWeights([],{ABSENT:40}),{ABSENT:40})
+assert.throws(()=>resolveAllocationHoldingWeights(['A'],{A:60,B:41}),/100|target/i)
+assert.throws(()=>resolveAllocationHoldingWeights(['BRKB'],{'BRK.B':20,'BRK/B':20}),/duplicate/i)
+const overTargetPolicy={maxHoldingWeightPct:100,holdingTargets:{Growth:{A:60,B:41}}}
+for(const sizing of ['priority','gaps','equal','trend'] as const)assert.throws(()=>allocationOrders(targetBudget,targetHoldings,true,sizing,overTargetPolicy),/100|target/i,'invalid targets cannot produce orders')
+const overTargetScoring={...targetScoring,holdingTargets:overTargetPolicy.holdingTargets}
+assert.throws(()=>rankAllocationHoldings(targetHoldings,targetBudget,100,{},overTargetScoring),/100|target/i,'ranking also validates unsaved targets')
+console.log('holding target sizing passed: explicit weights, autofill, pauses, cash, scope, ranking, rounding, concentration and invalid input')
+const hundredPercentDecimals=Object.fromEntries(Array.from({length:125},(_,i)=>[`T${i}`,.8]))
+assert.equal(resolveAllocationHoldingWeights(['REMAINDER'],hundredPercentDecimals).REMAINDER,0,'decimal targets totaling 100 leave exactly zero automatic weight')
+const invalidEngineTargets:Partial<Record<Bucket,Record<string,number>>>[]=[{Growth:{A:70,B:40}},{Growth:{A:NaN}},{Growth:{A:20,a:20}}]
+for(const holdingTargets of invalidEngineTargets){
+ assert.throws(()=>allocationOrders(targetBudget,targetHoldings,true,'equal',{holdingTargets}),/target|ticker/i,'the order engine rejects invalid target edits')
+ assert.throws(()=>rankAllocationHoldings(targetHoldings,targetBudget,100,{}, {...targetScoring,holdingTargets}),/target|ticker/i,'ranking rejects invalid target edits')
+}
+const duplicateTargetRank=rankAllocationHoldings({...targetHoldings,Growth:[row('BRK.B',100),row('BRK/B',100),row('B',0)]},{...budgets,Growth:800},100,{}, {...targetScoring,holdingTargets:{Growth:{BRKB:50,B:50}}})
+assert.deepEqual(duplicateTargetRank.Growth.map(r=>r.priorityGap),[300,300,500],'ranking subtracts combined ticker exposure from an individual target')
+const noTargetTrend={...targetHoldings,Growth:[{...row('A',0,10,100),trendEligible:false},row('B',0,10,100)]}
+assert.deepEqual(allocationOrders(targetBudget,noTargetTrend,true,'priority',{holdingTargets:{Growth:{A:80,B:20}}}).map(r=>[r.symbol,r.spend]),[['B',200]],'individual targets never unblock stale evidence or redistribute its weight')

@@ -22,7 +22,7 @@ import type { Account, AppData, HedgeRoll, HistoricalBalance, StatementTransacti
 import { buildSeed } from './seed'
 import { DEFAULT_KEEP } from './plan'
 import { classifySchwabTransaction, normalizeTransactionPattern, transactionPatternMatches, isPayrollDeposit } from './transaction-classification'
-import { loadBalanceHistory, loadSharedPreferencesResult, saveBackup, saveSharedPreferencesResult, type SharedPreferences } from './api'
+import { createSharedPreferencesSaveQueue, loadBalanceHistory, loadSharedPreferencesResult, saveBackup, type SharedPreferences } from './api'
 import { dividendDescriptionKey, hasDividendIdentity, resolveDividendSymbols } from './dividend-symbol'
 import { applyRealizedPlOverrides, populateRealizedProfitLoss, realizedPlOverrideKey } from './realized-pl'
 import { summarizeSync } from './sync-summary'
@@ -302,6 +302,8 @@ export function StoreProvider({children}:{children:ReactNode}) {
 
 function LoadedStoreProvider({children,initialData}:{children:ReactNode;initialData:AppData}) {
   const [data,setData]=useState<AppData>(initialData)
+  const currentData=useRef(data)
+  useEffect(()=>{currentData.current=data},[data])
   const [savedScope, setSavedScope] = useState<string>(() => localStorage.getItem('simonfire.scope') || 'all')
   // The chosen account survives reloads and syncs; one that no longer exists
   // falls back to every account.
@@ -318,6 +320,24 @@ function LoadedStoreProvider({children,initialData}:{children:ReactNode;initialD
   const [sharedState,setSharedState]=useState<Omit<SettingsPersistence,'local'|'localMessage'|'warnings'>>({shared:'loading'})
   const [settingsWarnings]=useState(()=>[...new Set(allocationLoadWarnings)])
   const [syncAttempt,setSyncAttempt]=useState(0)
+  const acknowledgeSharedSave=useCallback((preferences:SharedPreferences)=>{
+      const outcome=mergeAllocationRecordsForClient(preferences,currentData.current)
+      if(!outcome.ok)return outcome.error
+      // A small ACK updates the hydration baseline, never the financial ledger.
+      sharedBaseline.current={...sharedBaseline.current,...preferences,...mergeAllocationRecords(sharedBaseline.current,preferences),transactionOverrides:mergeTransactionOverrides(sharedBaseline.current.transactionOverrides,preferences.transactionOverrides)}
+      if(!preferences.allocationWorkspaces&&!preferences.holdingReferenceElections)return
+      setData(previous=>{
+        const merged=mergeAllocationRecordsForClient(preferences,previous)
+        if(!merged.ok){setSharedState({shared:'error',message:merged.error});return previous}
+        if(JSON.stringify(merged.records.allocationWorkspaces)===JSON.stringify(previous.allocationWorkspaces??{})&&JSON.stringify(merged.records.holdingReferenceElections)===JSON.stringify(previous.holdingReferenceElections??{}))return previous
+        return {...previous,...merged.records}
+      })
+  },[])
+  const sharedSaveQueue=useRef<ReturnType<typeof createSharedPreferencesSaveQueue>|null>(null)
+  useEffect(()=>{
+    sharedSaveQueue.current??=createSharedPreferencesSaveQueue({onState:setSharedState,onAcknowledged:acknowledgeSharedSave})
+    return()=>{void sharedSaveQueue.current?.pause()}
+  },[acknowledgeSharedSave])
   const saveAndReport=useCallback((next:AppData)=>{
     const sequence=++saveSequence.current
     setDeviceSave(previous=>previous.status==='saving'?previous:{status:'saving'})
@@ -326,7 +346,7 @@ function LoadedStoreProvider({children,initialData}:{children:ReactNode;initialD
       return result.ok
     })
   },[])
-  const retrySettingsSync=useCallback(()=>{void saveAndReport(data);setSharedReady(false);setSharedState({shared:'loading'});setSyncAttempt(n=>n+1)},[saveAndReport,data])
+  const retrySettingsSync=useCallback(()=>{void sharedSaveQueue.current?.pause();void saveAndReport(data);setSharedReady(false);setSharedState({shared:'loading'});setSyncAttempt(n=>n+1)},[saveAndReport,data])
   const settingsPersistence=useMemo<SettingsPersistence>(()=>({...sharedState,local:deviceSave.status,localMessage:deviceSave.message,warnings:settingsWarnings}),[sharedState,deviceSave,settingsWarnings])
   const undoRef = useRef<AppData | null>(null)
   const [undoLabel, setUndoLabel] = useState('')
@@ -375,7 +395,11 @@ function LoadedStoreProvider({children,initialData}:{children:ReactNode;initialD
   // otherwise a new device could overwrite established preferences on startup.
   useEffect(() => {
     let cancelled = false
-    loadSharedPreferencesResult().then((result) => {
+    const queue=sharedSaveQueue.current!
+    void (async()=>{
+      await queue.pause()
+      if(cancelled)return
+      const result=await loadSharedPreferencesResult()
       if(cancelled)return
       if(!result.ok){setSharedState({shared:'error',message:result.error});return}
       const baseline=sharedBaseline.current
@@ -395,11 +419,12 @@ function LoadedStoreProvider({children,initialData}:{children:ReactNode;initialD
           applyPositionBuckets(next.positions,next.bucketOverrides)
         }
         sharedBaseline.current=remote
+        queue.resume(remote)
         setSharedReady(true);setSharedState({shared:'saving'})
         return next
-      })}else{setSharedReady(true);setSharedState({shared:'saving'})}
-    })
-    return () => { cancelled = true }
+      })}else{queue.resume({});setSharedReady(true);setSharedState({shared:'saving'})}
+    })()
+    return () => { cancelled = true;void queue.pause() }
   }, [syncAttempt])
 
   useEffect(()=>{
@@ -410,27 +435,8 @@ function LoadedStoreProvider({children,initialData}:{children:ReactNode;initialD
 
   useEffect(() => {
     if (!sharedReady) return
-    let cancelled=false
-    const timeout=window.setTimeout(()=>{
-      setSharedState(previous=>({...previous,shared:'saving',message:undefined}))
-      void saveSharedPreferencesResult(sharedPreferences(data)).then(result=>{
-        if(cancelled)return
-        if(!result.ok){setSharedState(previous=>({...previous,shared:'error',message:result.error}));return}
-        // The server may retain a newer edit from another device. Read its ACK
-        // back into AppData without overwriting any unrelated ledger state.
-        setData(previous=>{
-          const outcome=mergeAllocationRecordsForClient(result.preferences,previous)
-          if(!outcome.ok){setSharedState({shared:'error',message:outcome.error});return previous}
-          const merged=outcome.records
-          sharedBaseline.current=result.preferences??{}
-          setSharedState({shared:'saved',lastSyncedAt:new Date().toISOString()})
-          if(JSON.stringify(merged.allocationWorkspaces)===JSON.stringify(previous.allocationWorkspaces??{})&&JSON.stringify(merged.holdingReferenceElections)===JSON.stringify(previous.holdingReferenceElections??{}))return previous
-          return {...previous,...merged}
-        })
-      })
-    },350)
-    return()=>{cancelled=true;window.clearTimeout(timeout)}
-  }, [data.bucketOverrides, data.tagRules, data.symbolRules, data.targetAlloc, data.keepList, data.soldSymbols, data.incomePlan, data.spendingExclusions, data.realizedPlOverrides, data.csvPositionAuthority, data.csvTransactionAuthority, data.importHistory, data.freshnessThresholds, data.savedTransactionViews, data.historicalBalances, data.statementTransactions, data.transactionOverrides, data.accountOpenMonths,data.allocationWorkspaces,data.holdingReferenceElections,sharedReady,syncAttempt])
+    sharedSaveQueue.current?.enqueue(sharedPreferences(data))
+  }, [data,sharedReady,syncAttempt])
 
   const mutate = useCallback((fn: (d: AppData) => AppData, label?: string) => {
     setData((prev) => {

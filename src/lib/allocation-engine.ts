@@ -3,8 +3,24 @@ import type {Account, Position, SmaSnapshot} from './types'
 import { scoreAllocationFactors, normalizeFactorWeights, type FactorWeights } from './allocation-evidence'
 import type { Signal } from './insights'
 import {normTicker} from './plan'
+import {validateAllocationHoldingTargets,type AllocationHoldingTargets} from './allocation-workspace'
 
 export type AllocationSizing = 'priority' | 'gaps' | 'equal' | 'trend'
+
+/** Resolve percentages keyed by normalized ticker, including explicit tickers
+ * outside the current scope. Only unspecified, distinct holdings share the
+ * remainder; fully specified buckets can deliberately leave cash unassigned. */
+export function resolveAllocationHoldingWeights(symbols:readonly string[],targets:Record<string,number>={}):Record<string,number> {
+  const explicit=validateAllocationHoldingTargets({Growth:targets}).Growth!
+  const unspecified=[...new Set(symbols.map(normTicker))].filter(symbol=>!Object.hasOwn(explicit,symbol))
+  let sum=0,correction=0
+  for(const value of Object.values(explicit)){
+    const adjusted=value-correction,next=sum+adjusted
+    correction=(next-sum)-adjusted;sum=next
+  }
+  const remainder=Math.max(0,100-sum)
+  return {...explicit,...Object.fromEntries(unspecified.map(symbol=>[symbol,remainder/unspecified.length]))}
+}
 
 export function allocationUsableBudget(requested:number,limit:number|null):number {
   return Number.isFinite(requested)&&Number.isFinite(limit)&&limit!=null?Math.max(0,Math.min(requested,limit)):0
@@ -59,21 +75,29 @@ export interface AllocationHolding {
   priorityFactors?:{trend:number;catchUp:number;trendWeight:number}
 }
 
-export interface AllocationScoring {weightsByBucket:Partial<Record<Bucket,FactorWeights>>;evidence:import('./allocation-evidence').AllocationEvidence[];snapshots:Record<string,SmaSnapshot>;accountId:string;now?:number;smaWindow?:50|100|200;returnWindow?:'return12m'|'return24m'}
+export interface AllocationScoring {weightsByBucket:Partial<Record<Bucket,FactorWeights>>;evidence:import('./allocation-evidence').AllocationEvidence[];snapshots:Record<string,SmaSnapshot>;accountId:string;now?:number;smaWindow?:50|100|200;returnWindow?:'return12m'|'return24m';holdingTargets?:AllocationHoldingTargets}
 
 /** Six-factor scoring when evidence context is supplied; legacy trend/catch-up otherwise.
  * Eligibility remains separate, so a high score cannot unblock stale evidence. */
 export function rankAllocationHoldings(holdings:Record<Bucket,AllocationHolding[]>,budgets:Record<Bucket,number>,maxWeight:number,trendWeights:Partial<Record<Bucket,number>>={},scoring?:AllocationScoring) {
+  const holdingTargets=validateAllocationHoldingTargets(scoring?.holdingTargets)
   const positive=(value:number)=>Number.isFinite(value)?Math.max(0,value):0
   const total=BUCKETS.reduce((s,b)=>s+positive(budgets[b])+holdings[b].reduce((n,r)=>n+positive(r.value),0),0)
   const cap=total*(Number.isFinite(maxWeight)?Math.max(1,Math.min(100,maxWeight)):20)/100
   const globalValues=new Map<string,number>()
   for(const r of BUCKETS.flatMap(b=>holdings[b]))globalValues.set(normTicker(r.symbol),(globalValues.get(normTicker(r.symbol))??0)+positive(r.value))
   return Object.fromEntries(BUCKETS.map(b=>{
-    const target=holdings[b].length?(holdings[b].reduce((s,r)=>s+positive(r.value),0)+positive(budgets[b]))/holdings[b].length:0
+    const bucketValue=holdings[b].reduce((s,r)=>s+positive(r.value),0)+positive(budgets[b])
+    const customTargets=Object.keys(holdingTargets[b]??{}).length>0
+    const weights=customTargets?resolveAllocationHoldingWeights(holdings[b].map(r=>r.symbol),holdingTargets[b]):{}
+    const bucketValues=new Map<string,number>()
+    if(customTargets)for(const r of holdings[b])bucketValues.set(normTicker(r.symbol),(bucketValues.get(normTicker(r.symbol))??0)+positive(r.value))
     const trendWeight=Number.isFinite(trendWeights[b])?Math.min(100,Math.max(0,trendWeights[b]!)):60
     return [b,holdings[b].map(r=>{
-      const priorityGap=Math.max(0,Math.min(target-positive(r.value),cap-(globalValues.get(normTicker(r.symbol))??0)))
+      const symbol=normTicker(r.symbol)
+      const target=customTargets?bucketValue*(weights[symbol]??0)/100:bucketValue/holdings[b].length
+      const current=customTargets?(bucketValues.get(symbol)??0):positive(r.value)
+      const priorityGap=Math.max(0,Math.min(target-current,cap-(globalValues.get(symbol)??0)))
       const trend=Number.isFinite(r.trendScore)?Math.min(100,Math.max(0,(r.trendScore!+100)/2)):0
       const catchUp=target>0?Math.min(100,priorityGap/target*100):0
       const snapshot=scoring?.snapshots[r.symbol]??scoring?.snapshots[normTicker(r.symbol)]
@@ -116,15 +140,15 @@ export interface AllocationOrder extends AllocationHolding {
   reason: string
 }
 
-// Respect bucket budgets first, then fill the gaps to an equal-weight mix
-// within each bucket. Never buy an overweight holding just to spend the budget.
+// Respect bucket budgets and holding targets, defaulting to equal-weight gaps.
 export function allocationOrders(
   budgets: Record<Bucket, number>,
   holdings: Record<Bucket, AllocationHolding[]>,
   wholeShares: boolean,
   sizing: AllocationSizing = 'gaps',
-  policy:{maxHoldingWeightPct?:number;allowedSymbols?:string[];applyPriorityScores?:boolean}={},
+  policy:{maxHoldingWeightPct?:number;allowedSymbols?:string[];applyPriorityScores?:boolean;holdingTargets?:AllocationHoldingTargets}={},
 ): AllocationOrder[] {
+  const holdingTargets=validateAllocationHoldingTargets(policy.holdingTargets)
   const orders: AllocationOrder[] = []
   const portfolioValue=BUCKETS.flatMap(bucket=>holdings[bucket]).reduce((sum,row)=>sum+(Number.isFinite(row.value)?Math.max(0,row.value):0),0)+BUCKETS.reduce((sum,bucket)=>sum+(Number.isFinite(budgets[bucket])?Math.max(0,budgets[bucket]):0),0)
   const limit=Number.isFinite(policy.maxHoldingWeightPct)?Math.min(100,Math.max(1,policy.maxHoldingWeightPct!))/100:1
@@ -140,8 +164,14 @@ export function allocationOrders(
     for(const row of holdings[bucket].filter(row=>row.value>=0&&Number.isFinite(row.value))){const key=normTicker(row.symbol),old=grouped.get(key);if(old){old.value+=row.value;old.annualIncome+=row.annualIncome;if(row.classificationConfidence==='low')old.classificationConfidence='low';if(row.trendEligible===false)old.trendEligible=false;if(row.allocationAllowed===false)old.allocationAllowed=false;if(row.trendConfidence==='low')old.trendConfidence='low'}else grouped.set(key,{...row})}
     const rows=[...grouped.values()]
     if (!rows.length) continue
-    const target = (rows.reduce((sum, row) => sum + row.value, 0) + budget) / rows.length
-    const gaps = rows.map(row=>row.allocationAllowed===false||allowed&&!allowed.has(normTicker(row.symbol))?0:Math.max(0,Math.min(sizing==='equal'?Infinity:target-row.value,concentrationCap-(globalValues.get(normTicker(row.symbol))??0)-(globalSpent.get(normTicker(row.symbol))??0))))
+    const bucketValue=rows.reduce((sum,row)=>sum+row.value,0)+budget
+    const customTargets=Object.keys(holdingTargets[bucket]??{}).length>0
+    const weightsBySymbol=customTargets?resolveAllocationHoldingWeights(rows.map(row=>row.symbol),holdingTargets[bucket]):{}
+    const gaps = rows.map(row=>{
+      const symbol=normTicker(row.symbol)
+      const target=customTargets?bucketValue*(weightsBySymbol[symbol]??0)/100:bucketValue/rows.length
+      return row.allocationAllowed===false||allowed&&!allowed.has(symbol)?0:Math.max(0,Math.min(sizing==='equal'&&!customTargets?Infinity:target-row.value,concentrationCap-(globalValues.get(symbol)??0)-(globalSpent.get(symbol)??0)))
+    })
     if (sizing === 'priority') {
       const scale = wholeShares ? 1 : 1000
       const priority=(row:AllocationHolding)=>policy.applyPriorityScores===false?0:rankScore(row)
@@ -203,9 +233,9 @@ export function allocationOrders(
       if (!shares || spend <= 0.5) return
       globalSpent.set(normTicker(row.symbol),(globalSpent.get(normTicker(row.symbol))??0)+spend)
       orders.push({ ...row, bucket, shares, spend,
-        reason: sizing === 'equal' ? 'Equal share of bucket budget' : sizing === 'trend'
+        reason: sizing === 'equal' ? `Equal share of bucket budget${customTargets?'; capped by holding target':''}` : sizing === 'trend'
           ? `Holding gap; trend weight ${tilt[index] >= 0 ? '+' : ''}${Math.round(tilt[index] * 100)}%${row.trendScore == null ? ' (no usable trend data)' : ''}`
-          : 'Below equal-weight target within bucket',
+          : customTargets?'Below holding target within bucket':'Below equal-weight target within bucket',
       })
     })
   }

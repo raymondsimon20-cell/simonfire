@@ -159,7 +159,7 @@ export async function handlePreferences(request:Request,storage:PreferencesStora
   if (request.method === 'GET') {
     try{const preferences=await storage.get(KEY,{type:'json'});return json({ok:true,preferences:preferences?{...preferences,...cleanAllocationRecords(preferences)}:null})}catch{return json({ok:false,error:'preferences_unavailable'},503)}
   }
-  if (request.method === 'PUT') {
+  if (request.method === 'PUT' || request.method === 'PATCH') {
     const length = Number(request.headers.get('content-length') ?? 0)
     if (length > 5_000_000) return json({ ok: false, error: 'payload_too_large' }, 413)
     const raw=await request.text().catch(()=>null)
@@ -168,6 +168,11 @@ export async function handlePreferences(request:Request,storage:PreferencesStora
     if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ ok: false, error: 'invalid_body' }, 400)
     let incoming:SharedPreferences
     try{incoming={...clean(body),...validateAllocationRecords(body)}}catch(e){return json({ok:false,error:e instanceof Error?e.message:'invalid_allocation_settings'},400)}
+    const fields=Object.keys(body).filter(field=>Object.hasOwn(incoming,field))
+    if(request.method==='PATCH'&&fields.length!==Object.keys(body).length)return json({ok:false,error:'invalid_preference_field'},400)
+    // Cleaning supplies defaults for old clients. Omitted fields in an update
+    // must retain the current stored value, rather than publishing those defaults.
+    const supplied=Object.fromEntries(fields.map(field=>[field,incoming[field as keyof SharedPreferences]]))
     // Older tabs and devices may submit stale preferences. Preserve per-row
     // decisions and use conditional writes so simultaneous saves cannot lose edits.
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -175,13 +180,33 @@ export async function handlePreferences(request:Request,storage:PreferencesStora
       // Tabs from before open months existed omit the field; keep the saved value.
       const accountOpenMonths = 'accountOpenMonths' in body ? incoming.accountOpenMonths : existing?.data.accountOpenMonths ?? {}
       let allocation:AllocationRecords
-      try{allocation=mergeAllocationRecords(existing?.data,incoming)}catch(e){return json({ok:false,error:e instanceof Error?e.message:'allocation_settings_limit'},400)}
-      const preferences = { ...incoming,...allocation, incomePlan: incoming.incomePlan ? { ...incoming.incomePlan, fireModels: mergeFireModels(existing?.data.incomePlan?.fireModels, incoming.incomePlan.fireModels) } : existing?.data.incomePlan, accountOpenMonths, historicalBalances: mergeHistoricalBalances((existing?.data.historicalBalances??[]) as HistoricalBalance[], (incoming.historicalBalances??[]) as HistoricalBalance[], []), statementTransactions: mergeStatementTransactions(existing?.data.statementTransactions, incoming.statementTransactions), transactionOverrides: mergeTransactionOverrides(
-        cleanTransactionOverrides(existing?.data.transactionOverrides), incoming.transactionOverrides,
-      ) }
+      try{
+        const prior=cleanAllocationRecords(existing?.data)
+        const workspaces=Object.fromEntries(Object.entries(incoming.allocationWorkspaces??{}).map(([scope,entry])=>{
+          // An old tab cannot express holding targets. Re-read on every CAS
+          // attempt so its weight edit preserves even concurrently changed targets.
+          const rawValue=body.allocationWorkspaces?.[scope]?.value
+          const saved=prior.allocationWorkspaces[scope]
+          return [scope,saved&&rawValue&&!Object.hasOwn(rawValue,'holdingTargets')?{...entry,value:{...entry.value,holdingTargets:saved.value.holdingTargets}}:entry]
+        }))
+        allocation=mergeAllocationRecords(existing?.data,{...incoming,allocationWorkspaces:workspaces})
+      }catch(e){return json({ok:false,error:e instanceof Error?e.message:'allocation_settings_limit'},400)}
+      const preferences = { ...existing?.data,...supplied,...allocation, incomePlan: incoming.incomePlan ? { ...incoming.incomePlan, fireModels: mergeFireModels(existing?.data.incomePlan?.fireModels, incoming.incomePlan.fireModels) } : existing?.data.incomePlan, accountOpenMonths, historicalBalances: 'historicalBalances' in body ? mergeHistoricalBalances((existing?.data.historicalBalances??[]) as HistoricalBalance[], (incoming.historicalBalances??[]) as HistoricalBalance[], []) : existing?.data.historicalBalances??[], statementTransactions: 'statementTransactions' in body ? mergeStatementTransactions(existing?.data.statementTransactions, incoming.statementTransactions) : existing?.data.statementTransactions??[], transactionOverrides: 'transactionOverrides' in body ? mergeTransactionOverrides(
+        existing?.data.transactionOverrides??{}, incoming.transactionOverrides,
+      ) : existing?.data.transactionOverrides??{} }
       if (existing && !existing.etag) return json({ ok: false, error: 'missing_etag' }, 503)
       const result = await storage.setJSON(KEY, preferences, existing ? { onlyIfMatch: existing.etag! } : { onlyIfNew: true })
-      if (result.modified) return json({ ok: true, preferences })
+      if (result.modified) {
+        if(request.method==='PUT')return json({ok:true,preferences})
+        // A PATCH confirms only what was submitted. Large retained ledger fields
+        // stay in storage; per-record acknowledgements use the actual merged rows.
+        const acknowledged=Object.fromEntries(fields.map(field=>{
+          const value=preferences[field as keyof typeof preferences]
+          if(['transactionOverrides','allocationWorkspaces','holdingReferenceElections'].includes(field))return [field,Object.fromEntries(Object.keys(body[field]).filter(key=>Object.hasOwn(value??{},key)).map(key=>[key,(value as Record<string,unknown>)[key]]))]
+          return [field,value]
+        }))
+        return json({ok:true,preferences:acknowledged})
+      }
     }
     return json({ ok: false, error: 'write_conflict' }, 409)
   }

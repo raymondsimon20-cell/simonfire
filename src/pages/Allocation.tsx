@@ -5,15 +5,14 @@ import { allocationShortlistIsCurrent, buildAllocationEvidence, type AiHedgeCont
 import { SummaryMetric } from '../components/SummaryMetric'
 import { protectionContextKey } from '../lib/protection-context'
 import { useEffect, useMemo, useState } from 'react'
-import { Wand2, Eraser, Activity, TrendingDown, Copy, Check, ClipboardList, ShieldCheck, LoaderCircle, ListChecks, CircleAlert, Scale, ShoppingCart } from 'lucide-react'
+import { Wand2, Eraser, Activity, TrendingDown, Copy, Check, ClipboardList, ShieldCheck, CircleAlert, Scale, ShoppingCart } from 'lucide-react'
 import { DEFAULT_INCOME_PLAN, useInternalTransferIds, useScoped, useStore } from '../lib/store'
 import { bucketOf, bucketStats, bucketClassification, BUCKETS, BUCKET_COLOR, type Bucket } from '../lib/buckets'
 import { normTicker } from '../lib/plan'
 import { buildInsights, SIGNAL_STYLE, ACTION_STYLE, type HoldingInsight } from '../lib/insights'
 import { usd, pct } from '../lib/format'
 import { PageHeader, Button } from '../components/ui'
-import { Modal } from '../components/Modal'
-import { schwabOrderStatus, schwabPlaceOrder, schwabPreviewOrder, type EquityOrder } from '../lib/api'
+import { AllocationOrders } from '../components/AllocationOrders'
 import { marginCapacity, type MarginCapacity } from '../lib/margin'
 import clsx from 'clsx'
 import { dividendStats, portfolioSummary } from '../lib/calc'
@@ -33,7 +32,7 @@ import { candidateHolding, researchPosition, researchAiCandidate } from '../lib/
 import { revalueAllocationPositions, allocationFocusCandidates, allocationModeledAccounts } from '../lib/allocation-engine'
 import { AllocationSaveStatus } from '../components/AllocationSaveStatus'
 import { holdingInsight } from '../lib/insights'
-import { allocationBucketBudgets, balanceAllocationTargets, rankAllocationHoldings, allocationUsableBudget } from '../lib/allocation-engine'
+import { allocationBucketBudgets, balanceAllocationTargets, rankAllocationHoldings, allocationUsableBudget, resolveAllocationHoldingWeights } from '../lib/allocation-engine'
 
 const roundWeights = (buckets: Record<Bucket, { weight: number }>): Record<string, number> => {
   const weights=Object.fromEntries(BUCKETS.map(b=>[b,buckets[b].weight*100]))
@@ -50,19 +49,20 @@ export default function Allocation() {
   useEffect(() => { const timer = window.setInterval(() => setEvidenceClock(Date.now()), 60000); return () => window.clearInterval(timer) }, [])
   const [savedInputs, setSavedInputs, inputSaveError] = useReviewCache<Record<string, { contribution: number; mode: 'contribution' | 'rebalance'; wholeShares: boolean; account: string; maxPositionPct?:number;applyPriorityScores?:boolean;trendWeightByBucket?:Partial<Record<Bucket,number>> }>>('simonfire.allocation.inputs.v1', {})
   const savedInput = savedInputs[cacheScope]
+  const defaultOrderAccount = scope !== 'all' ? scope : [...data.accounts].sort((a,b) => data.positions.filter(p=>p.accountId===b.id).reduce((sum,p)=>sum+Math.abs(p.shares*p.lastPrice),0)-data.positions.filter(p=>p.accountId===a.id).reduce((sum,p)=>sum+Math.abs(p.shares*p.lastPrice),0))[0]?.id ?? ''
   const maxPositionPct=savedInput?.maxPositionPct??20
   const setMaxPositionPct=(maxPositionPct:number)=>patchInput({maxPositionPct})
   const applyPriorityScores=savedInput?.applyPriorityScores!==false
   const requestedContribution = savedInput?.contribution ?? 2000
   const planMode = savedInput?.mode ?? 'contribution'
   const wholeShares = savedInput?.wholeShares ?? true
-  const patchInput = (patch: Partial<NonNullable<typeof savedInput>>) => setSavedInputs((previous) => ({ ...previous, [cacheScope]: { ...(previous[cacheScope] ?? { contribution: 2000, mode: 'contribution', wholeShares: true, account: scope !== 'all' ? scope : data.accounts[0]?.id ?? '' }), ...patch } }))
+  const patchInput = (patch: Partial<NonNullable<typeof savedInput>>) => setSavedInputs((previous) => ({ ...previous, [cacheScope]: { ...(previous[cacheScope] ?? { contribution: 2000, mode: 'contribution', wholeShares: true, account: defaultOrderAccount }), ...patch } }))
   const setContribution = (contribution: number) => patchInput({ contribution })
   const setPlanMode = (mode: 'contribution' | 'rebalance') => patchInput({ mode })
   const setWholeShares = (wholeShares: boolean) => patchInput({ wholeShares })
   const sizing = data.incomePlan?.allocationSizing ?? 'priority'
   const setSizing = (allocationSizing: AllocationSizing) => setIncomePlan({ ...DEFAULT_INCOME_PLAN, ...data.incomePlan, allocationSizing })
-  const chosenOrderAccount = savedInput?.account ?? (scope !== 'all' ? scope : data.accounts[0]?.id ?? '')
+  const chosenOrderAccount = savedInput?.account ?? defaultOrderAccount
   const setOrderAccount = (account: string) => patchInput({ account })
   const eligibleOrderAccounts = data.accounts.filter((account) => scope === 'all' || account.id === scope)
   const orderAccount = scope !== 'all' ? scope : eligibleOrderAccounts.some((account) => account.id === chosenOrderAccount) ? chosenOrderAccount : eligibleOrderAccounts[0]?.id ?? ''
@@ -79,6 +79,8 @@ export default function Allocation() {
   const stats = bucketStats(allocationPositions,transactions)
   const {buckets,total,blendedYield}=stats
   const [tab,setTab]=useState<'allocation'|'orders'>('allocation')
+  const [reviewSymbol,setReviewSymbol]=useState<string>()
+  const openSchwabReview=(symbol?:string)=>{setReviewSymbol(symbol);setTab('orders');window.scrollTo({top:0,behavior:'smooth'})}
   const [savedShortlists, setSavedShortlists, shortlistSaveError] = useReviewCache<Record<string, { symbols: string[]; key: string; expiresAt: number }>>('simonfire.ai.allocation.shortlists.v1', {})
   const aiShortlist = savedShortlists[cacheScope] ?? null
   const setAiShortlist = (selection: { symbols: string[]; key: string; expiresAt: number } | null) => setSavedShortlists((previous) => { const next = { ...previous }; if (selection) next[cacheScope] = selection; else delete next[cacheScope]; return next })
@@ -125,6 +127,11 @@ export default function Allocation() {
     setTargetAlloc(next)
   }
   const setBucket = (b: Bucket, v: number) => { if (Number.isFinite(v) && !locked.has(b)) update({ ...target, [b]: Math.max(0, Math.min(100, v)) }) }
+  const setHoldingTarget=(bucket:Bucket,symbol:string,value:number|undefined)=>{
+    const next={...(workspace.holdingTargets?.[bucket]??{})};const key=normTicker(symbol)
+    if(value==null)delete next[key];else next[key]=value
+    try{patchWorkspace({holdingTargets:{...workspace.holdingTargets,[bucket]:next}});setTargetError('')}catch(error){const message=error instanceof Error?error.message:'This holding target could not be saved.';setTargetError(message);return message}
+  }
   const resetFromCurrent = () => {setLocked(new Set());update(roundWeights(buckets))}
   const clearAll = () => {setLocked(new Set());update({ Growth: 0, CEFs: 0, 'High Yield': 0, Leveraged: 0 })}
   const normalizeTargets = () => {
@@ -184,7 +191,7 @@ export default function Allocation() {
     }
     return result
   })()
-  const orderTickersByBucket=rankAllocationHoldings(destinationTickersByBucket,plan,effectiveMaxPct,{}, {weightsByBucket:workspace.weights,evidence:workspace.evidence,snapshots:scoringSnapshots,accountId:orderAccount,now:evidenceClock,smaWindow:workspace.smaWindow,returnWindow:workspace.returnWindow})
+  const orderTickersByBucket=rankAllocationHoldings(destinationTickersByBucket,plan,effectiveMaxPct,{}, {weightsByBucket:workspace.weights,evidence:workspace.evidence,snapshots:scoringSnapshots,accountId:orderAccount,now:evidenceClock,smaWindow:workspace.smaWindow,returnWindow:workspace.returnWindow,holdingTargets:workspace.holdingTargets})
   const filterSymbols=(()=>{
     const rows=BUCKETS.flatMap(b=>orderTickersByBucket[b])
     const candidates=workspace.active?.focusCount?allocationFocusCandidates(orderTickersByBucket,plan,wholeShares):rows
@@ -207,7 +214,7 @@ export default function Allocation() {
   })()
   const aiPlanKey = JSON.stringify({ scope, positions, insightDate: data.insights?.generatedAt, target, contribution, sizing, maxPositionPct, applyPriorityScores, workspace, planMode, wholeShares, orderAccount, expenseReserveEnabled, evidence: aiEvidence })
   const shortlistCurrent = allocationShortlistIsCurrent(aiShortlist, aiPlanKey, evidenceClock)
-  const orderQueue=allocationOrders(plan,orderTickersByBucket,wholeShares,sizing,{maxHoldingWeightPct:effectiveMaxPct,applyPriorityScores,allowedSymbols:shortlistCurrent?filterSymbols.filter(s=>aiShortlist!.symbols.some(a=>normTicker(a)===s)):filterSymbols})
+  const orderQueue=allocationOrders(plan,orderTickersByBucket,wholeShares,sizing,{maxHoldingWeightPct:effectiveMaxPct,applyPriorityScores,holdingTargets:workspace.holdingTargets,allowedSymbols:shortlistCurrent?filterSymbols.filter(s=>aiShortlist!.symbols.some(a=>normTicker(a)===s)):filterSymbols})
   const projection = allocationProjection(tickersByBucket, orderQueue)
   const sellPlan = (() => {
     if (planMode !== 'rebalance' || !balanced) return []
@@ -244,7 +251,7 @@ export default function Allocation() {
         <span className="text-faint">{data.source === 'live' ? (syncTime ? `Schwab synced · ${syncTime}` : 'Schwab sync date unavailable') : data.source === 'imported' ? (syncTime ? `Imported · ${syncTime}` : 'Imported data') : 'Sample data'}</span>
         <nav aria-label="Allocation sections" className="flex max-w-full flex-wrap items-center gap-3 sm:ml-auto">
           {tab === 'allocation' && <><a href="#allocation-targets" className="hover:text-ink">Targets</a><a href="#allocation-calculator" className="hover:text-ink">Calculator</a><a href="#allocation-insights" className="hover:text-ink">Insights</a><a href="#allocation-holdings" className="hover:text-ink">Holdings</a></>}
-          <button aria-pressed={tab === 'orders'} onClick={() => setTab('orders')} className="inline-flex items-center gap-1.5 font-medium text-brand"><ShoppingCart size={14} />Order review{orderQueue.length > 0 ? ` (${orderQueue.length})` : ''}</button>
+          <button aria-pressed={tab === 'orders'} onClick={() => openSchwabReview()} className="inline-flex items-center gap-1.5 font-medium text-brand"><ShoppingCart size={14} />Schwab orders{orderQueue.length > 0 ? ` (${orderQueue.length})` : ''}</button>
         </nav>
       </div>
       <AllocationSaveStatus />
@@ -259,7 +266,7 @@ export default function Allocation() {
           <p className="mt-3 border-t border-border-soft pt-2 text-[11px] text-faint">Estimated from recent distributions on shares held today; excludes options. At-target income impact: {usd(annualIncomeDelta, {sign:true})}/yr · largest drift: {!largestDrift || Math.abs(largestDrift.drift) < .05 ? 'On target' : `${largestDrift.bucket} ${largestDrift.drift > 0 ? '+' : ''}${largestDrift.drift.toFixed(1)} pp`}.</p>
         </section>
         <section id="allocation-targets" aria-label="Current and target bucket allocation" className="scroll-mt-24">
-          <AllocationMix buckets={buckets} target={target} locked={locked} onChange={setBucket} onInspect={() => { const holdings = document.getElementById('allocation-holdings'); holdings?.scrollIntoView({behavior:'smooth'}); holdings?.focus({preventScroll:true}) }} onLock={b => setLocked(prev => { const next = new Set(prev); if (next.has(b)) next.delete(b); else next.add(b); return next })} controls={<>
+          <AllocationMix holdings={orderTickersByBucket} holdingTargets={workspace.holdingTargets} onHoldingTarget={setHoldingTarget} buckets={buckets} target={target} locked={locked} onChange={setBucket} onInspect={() => { const holdings = document.getElementById('allocation-holdings'); holdings?.scrollIntoView({behavior:'smooth'}); holdings?.focus({preventScroll:true}) }} onLock={b => setLocked(prev => { const next = new Set(prev); if (next.has(b)) next.delete(b); else next.add(b); return next })} controls={<>
             <select aria-label="Preset mix" value="" onChange={e => { if (e.target.value) scenario(e.target.value as 'income' | 'growth' | 'defensive' | 'current') }} className="rounded-lg border border-border bg-surface-2 px-2 py-1.5 text-xs text-muted"><option value="">Presets…</option><option value="income">Income focus</option><option value="growth">Growth focus</option><option value="defensive">Reduce leverage</option><option value="current">Current mix</option></select>
             {!balanced && <Button onClick={normalizeTargets}><Scale size={14} /> Make 100%</Button>}
             <span className={clsx('num rounded-md px-2 py-1 text-xs font-semibold', balanced ? 'bg-pos/10 text-pos' : 'bg-neg/10 text-neg')}>{targetTotal.toFixed(1)}% total</span>
@@ -268,7 +275,7 @@ export default function Allocation() {
           {!balanced && <p role="alert" className="mt-3 text-xs text-neg">Targets must total 100% before order review. Adjust a bucket or choose Make 100%.</p>}
         </section>
       <section id="allocation-calculator" aria-labelledby="allocation-calculator-title" className="card min-w-0 scroll-mt-24 p-4">
-        <h2 id="allocation-calculator-title" className="mb-3 flex items-center gap-2 text-sm font-semibold">Rebalance calculator</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3"><div><h2 id="allocation-calculator-title" className="text-sm font-semibold">Rebalance Calculator</h2><p className="mt-1 text-xs text-muted">Split your contribution across the target buckets and holdings.</p></div><Button variant="primary" onClick={()=>openSchwabReview()} disabled={!balanced || orderQueue.length===0 || contributionOverCapacity}><ShoppingCart size={14}/>Review Schwab orders{orderQueue.length ? ` (${orderQueue.length})` : ''}</Button></div>
         <div className="flex flex-wrap items-end gap-4">
           <label className="text-xs text-muted">Amount to invest
             <div className="mt-1 flex items-center rounded-lg border border-border bg-surface-2 px-3">
@@ -411,8 +418,8 @@ export default function Allocation() {
           {BUCKETS.map((b) => {
             const add = plan[b]
             const holdings = orderTickersByBucket[b]
-            const holdingTarget = holdings.length ? Math.min((buckets[b].value + add) / holdings.length,(total+contribution)*effectiveMaxPct/100) : 0
-            const tickers = sizing === 'priority' ? [...holdings].sort((a, z) => Number(a.value >= holdingTarget) - Number(z.value >= holdingTarget) || compareAllocationPriority(a, z)) : holdings
+            const holdingWeights = resolveAllocationHoldingWeights(holdings.map(row=>row.symbol),workspace.holdingTargets?.[b])
+            const tickers = sizing === 'priority' ? [...holdings].sort((a,z)=>Number((a.priorityGap??0)<=0)-Number((z.priorityGap??0)<=0)||compareAllocationPriority(a,z)) : holdings
             const nowW = buckets[b].weight * 100
             const tgtW = target[b] ?? 0
             const bucketOrders = orderQueue.filter((row) => row.bucket === b)
@@ -439,13 +446,12 @@ export default function Allocation() {
                           <th className="px-4 py-2 text-right font-medium">Buy $</th>
                           <th className="px-4 py-2 text-right font-medium">Shares</th>
                           <th className="px-4 py-2 text-right font-medium">Price</th>
-                          <th className="px-4 py-2 text-right font-medium">After plan</th>
-                          {sizing === 'priority' && <th className="px-4 py-2 text-right font-medium">Room to target</th>}
-                          <th className="px-4 py-2 font-medium">Reason</th>
+                          <th className="px-4 py-2 text-right font-medium">Schwab</th>
                         </tr>
                       </thead>
                       <tbody>
                         {shown.map((t) => {
+                          const holdingTarget = Math.min((buckets[b].value+add)*(holdingWeights[normTicker(t.symbol)]??0)/100,(total+contribution)*effectiveMaxPct/100)
                           const order = bucketOrders.find((row) => row.symbol === t.symbol)
                           const shares = order?.shares ?? 0
                           const spend = order?.spend ?? 0
@@ -453,14 +459,13 @@ export default function Allocation() {
                             <tr key={t.symbol} className="border-b border-border-soft last:border-0">
                               <td className="px-4 py-2">
                                 <span className="font-semibold">{t.symbol}</span>
-                                <span className="ml-2 text-xs text-faint">{t.name}</span>
+                                <span className="mt-0.5 block max-w-56 truncate text-xs text-faint" title={t.name}>{t.name}</span>
+                                <details className="mt-1 text-[11px] text-faint"><summary className="cursor-pointer">Allocation details</summary><p className="mt-1 max-w-64 whitespace-normal leading-5">After buys: {pct(((t.value+spend)/Math.max(projection.valueAfter,1))*100)} of portfolio · Room to target: {usd(Math.max(0,holdingTarget-t.value))}. {order?.reason??(sizing==='priority'?allocationPriorityReason(t,holdingTarget-t.value):'No buy within this budget and sizing rule.')}</p></details>
                               </td>
                               <td className="num px-4 py-2 text-right text-pos">+{usd(spend)}</td>
                               <td className="num px-4 py-2 text-right text-muted">{wholeShares ? shares : shares.toFixed(3)}</td>
                               <td className="num px-4 py-2 text-right">{usd(t.price)}</td>
-                              <td className="num px-4 py-2 text-right text-muted">{pct(((t.value + spend) / Math.max(projection.valueAfter, 1)) * 100)}</td>
-                              {sizing === 'priority' && <td className="num px-4 py-2 text-right text-muted">{usd(Math.max(0, holdingTarget - t.value))}</td>}
-                              <td className="px-4 py-2 text-xs text-faint">{order?.reason ?? (sizing === 'priority' ? `${allocationPriorityReason(t, holdingTarget - t.value)}${holdingTarget > t.value && (t.trendSignal === 'strong' || t.trendSignal === 'healthy') ? '; no buy fits the final concentration limit, rounding or remaining budget' : ''}` : 'No buy within this budget and sizing rule')}</td>
+                              <td className="px-4 py-2 text-right"><Button onClick={()=>openSchwabReview(t.symbol)} disabled={shares<=0||!wholeShares||!balanced||contributionOverCapacity} className="whitespace-nowrap" variant="primary">Review</Button></td>
                             </tr>
                           )
                         })}
@@ -489,7 +494,7 @@ export default function Allocation() {
         </details>
       </div>}/>
       </section>
-      <PlanReview contribution={contribution} account={selectedOrderAccount?.name ?? 'No account'} orderCount={orderQueue.length} plannedSpend={plannedSpend} cashRemaining={cashRemaining} yieldBefore={blendedYield} yieldAfter={projection.yieldAfter} capacity={capacity} overCapacity={contributionOverCapacity} onContinue={() => setTab('orders')} balanced={balanced} />
+      <PlanReview contribution={contribution} account={selectedOrderAccount?.name ?? 'No account'} orderCount={orderQueue.length} plannedSpend={plannedSpend} cashRemaining={cashRemaining} yieldBefore={blendedYield} yieldAfter={projection.yieldAfter} capacity={capacity} overCapacity={contributionOverCapacity} onContinue={() => openSchwabReview()} balanced={balanced} />
       <section id="allocation-holdings" tabIndex={-1} aria-label="Allocation holdings" className="scroll-mt-24">
         <AllocationHoldings transactions={transactions} evidence={workspace.evidence} cacheScope={cacheScope} positions={positions} accounts={data.accounts} onSetBucket={setPositionBucket} />
       </section>
@@ -501,18 +506,20 @@ export default function Allocation() {
       <details className="mt-4 rounded-xl border border-border-soft p-4 text-xs text-faint">
         <summary className="cursor-pointer font-semibold text-muted">How this plan works</summary>
 
-        <div className="mt-3 space-y-2 leading-5"><p>Your bucket targets allocate the budget first. {sizing === 'priority' ? 'Eligible strong or healthy trends receive money in weighted priority order, capped at both their holding gap and your position-size limit.' : sizing === 'gaps' ? 'Money fills gaps toward an equal share within each bucket.' : sizing === 'trend' ? 'Money fills holding gaps with a modest trend tilt, without exceeding those gaps.' : 'Each holding in a bucket receives an equal dollar budget.'}</p><p>{usd(plannedSpend)} assigned across {orderQueue.length} buys. {usd(cashRemaining)} remains unassigned because of prices, rounding, eligibility, or target limits.</p><p>Signals combine all three moving averages with momentum, slope and available risk data. History must be no more than seven days old; incomplete or extended signals and unreviewed bucket fallbacks pause priority buys. They measure price trends and exclude distributions. Broker preview validates the actual order.</p></div>
+        <div className="mt-3 space-y-2 leading-5"><p>Your bucket targets allocate the budget first. {sizing === 'priority' ? 'Eligible strong or healthy trends receive money in weighted priority order, capped at both their holding gap and your position-size limit.' : sizing === 'gaps' ? 'Money fills gaps toward your holding targets, with automatic equal shares for unspecified holdings.' : sizing === 'trend' ? 'Money fills holding gaps with a modest trend tilt, without exceeding those gaps.' : 'Each holding in a bucket receives an equal dollar budget.'}</p><p>{usd(plannedSpend)} assigned across {orderQueue.length} buys. {usd(cashRemaining)} remains unassigned because of prices, rounding, eligibility, or target limits.</p><p>Signals combine all three moving averages with momentum, slope and available risk data. History must be no more than seven days old; incomplete or extended signals and unreviewed bucket fallbacks pause priority buys. They measure price trends and exclude distributions. Broker preview validates the actual order.</p></div>
         <p className="mt-2">
-          {sizing !== 'equal' ? 'Buy budgets fill gaps toward an equal-weight mix within each bucket; larger holdings can receive no new dollars.' : 'Buy budgets are split evenly across each bucket’s holdings.'} Share quantities round down to stay within each budget. Projections include these buys only, before any proposed sales.
+          {sizing !== 'equal' ? 'Buy budgets fill gaps toward saved holding targets; automatic targets share the remaining bucket weight equally.' : 'Buy budgets are split evenly across each bucket’s holdings.'} Custom holding targets cap buys in every sizing method. Shares round down to stay within each budget. Projections include these buys only, before any proposed sales.
         </p>
         {sizing === 'trend' && <p className="mt-2">Trend scores tilt gap weights by up to ±20% in Growth and Leveraged, and ±5% in income buckets. Holdings stay capped at their target gaps. Missing, incomplete, or older-than-seven-day signals are neutral. Price trends do not include distributions.</p>}
-        {sizing === 'priority' && <p className="mt-2">Strong and healthy trends receive dollars in priority-score order within each bucket. The score combines your saved trend and catch-up weights. Ties share dollars by their size gaps. Each holding is capped at an equal share of its bucket’s value plus contribution. Neutral, caution, weak, missing, or older-than-seven-day signals receive no buys. Unused funds remain unallocated. This ranks price trends, not business quality or total return; distributions are not included in these signals.</p>}
+        {sizing === 'priority' && <p className="mt-2">Strong and healthy trends receive dollars in priority-score order within each bucket. The score combines your saved trend and catch-up weights. Ties share dollars by their size gaps. Each holding is capped at its saved target share of the bucket value plus contribution, and the position-size limit. Neutral, caution, weak, missing, or older-than-seven-day signals receive no buys. Unused funds remain unallocated. This ranks price trends, not business quality or total return; distributions are not included in these signals.</p>}
       </details>
       </div>}
 
       {tab === 'orders' && <>
       <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-border-soft p-3 text-xs text-muted"><span>{orderQueue.length} buys · {usd(plannedSpend)} in {selectedOrderAccount?.name ?? 'no account'}</span><button className="ml-auto font-semibold text-brand" onClick={() => setTab('allocation')}>Edit plan</button></div>
-      <OrderQueue
+      <AllocationOrders
+        key={`${data.source}:${orderAccount}`}
+        initialSymbol={reviewSymbol}
         items={orderQueue}
         wholeShares={wholeShares}
         accounts={eligibleOrderAccounts}
@@ -545,551 +552,8 @@ function PlanReview({ contribution, account, orderCount, plannedSpend, cashRemai
     </div>
     {fundingGap > 0.005 && <p className="mt-3 text-xs text-[#e7c88f]">This rebalance needs {usd(fundingGap)} beyond the contribution. Proposed sales have not been executed; confirm funding before placing buys.</p>}
     {warnings.length > 0 && <div className="mt-4 rounded-xl border border-[#5a3a16] bg-[#38240f]/70 p-3 text-xs text-[#e7c88f]">{warnings.join(' ')}</div>}
-    {onContinue && <div className="mt-4 flex justify-end"><Button variant="primary" onClick={onContinue} disabled={warnings.length > 0}>Review order queue</Button></div>}
+    {onContinue && <div className="mt-4 flex justify-end"><Button variant="primary" onClick={onContinue} disabled={warnings.length > 0}>Review & send to Schwab</Button></div>}
   </div>
-}
-
-function OrderQueue({
-  items,
-  wholeShares,
-  accounts,
-  orderAccount,
-  setOrderAccount,
-  live,
-  capacity,
-}: {
-  items: { symbol: string; name: string; bucket: Bucket; price: number; shares: number; spend: number }[]
-  wholeShares: boolean
-  accounts: { id: string; name: string; mask: string; cash: number; buyingPower?: number }[]
-  orderAccount: string
-  setOrderAccount: (id: string) => void
-  live: boolean
-  capacity: MarginCapacity | null
-}) {
-  const [placed, setPlaced] = useState<Set<string>>(new Set())
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [copied, setCopied] = useState<string | null>(null)
-  const [review, setReview] = useState<{
-    key: string
-    item: (typeof items)[number]
-    requestId: string
-    order: EquityOrder
-    preview?: unknown
-    orderId?: string
-    status?: string
-    error?: string
-  } | null>(null)
-  const [busy, setBusy] = useState(false)
-  type BatchRow = {
-    key: string
-    item: (typeof items)[number]
-    requestId: string
-    order: EquityOrder
-    state: 'pending' | 'previewing' | 'ready' | 'submitting' | 'accepted' | 'failed' | 'not_attempted'
-    preview?: unknown
-    orderId?: string
-    status?: string
-    error?: string
-  }
-  const [batch, setBatch] = useState<{
-    accountId: string
-    accountName: string
-    rows: BatchRow[]
-    stage: 'edit' | 'review' | 'submitting' | 'complete'
-  } | null>(null)
-  const accName = accounts.find((a) => a.id === orderAccount)?.name ?? 'your account'
-
-  const toggleSelected = (k: string) =>
-    setSelected((prev) => {
-      const n = new Set(prev)
-      if (n.has(k)) n.delete(k)
-      else if (n.size < 40) n.add(k)
-      return n
-    })
-  const doCopy = async (k: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(k)
-      setTimeout(() => setCopied((c) => (c === k ? null : c)), 1500)
-    } catch {
-      /* clipboard unavailable */
-    }
-  }
-  const line = (it: (typeof items)[number]) =>
-    `BUY ${wholeShares ? it.shares : `~${it.shares}`} ${it.symbol} @ market (${accName}) ≈ ${usd(it.spend)}`
-  const copyAll = () => doCopy('__all__', items.map(line).join('\n'))
-
-  const totalSpend = items.reduce((s, it) => s + it.spend, 0)
-
-  const readableError = (error: unknown) => {
-    if (typeof error === 'string') return error.replaceAll('_', ' ')
-    try { return JSON.stringify(error) } catch { return 'Order request failed' }
-  }
-  const buildOrder = (it: (typeof items)[number], orderType: 'MARKET' | 'LIMIT' = 'LIMIT'): EquityOrder => ({
-    session: 'NORMAL',
-    duration: 'DAY',
-    orderType,
-    ...(orderType === 'LIMIT' ? { price: it.price.toFixed(2) } : {}),
-    orderStrategyType: 'SINGLE',
-    orderLegCollection: [{
-      instruction: 'BUY',
-      quantity: it.shares,
-      instrument: { symbol: it.symbol.toUpperCase(), assetType: 'EQUITY' },
-    }],
-  })
-  const openOrder = (key: string, item: (typeof items)[number]) =>
-    setReview({ key, item, requestId: crypto.randomUUID(), order: buildOrder(item) })
-  const previewOrder = async () => {
-    if (!review) return
-    const requestId = review.requestId
-    setBusy(true)
-    const result = await schwabPreviewOrder(orderAccount, requestId, review.order)
-    setBusy(false)
-    setReview((current) => current?.requestId === requestId
-      ? { ...current, preview: result.ok ? result.preview ?? {} : undefined, error: result.ok ? undefined : readableError(result.error) }
-      : current)
-  }
-  const placeOrder = async () => {
-    if (!review || review.preview === undefined) return
-    setBusy(true)
-    const result = await schwabPlaceOrder(orderAccount, review.requestId, review.order)
-    if (!result.ok) {
-      setBusy(false)
-      setReview((current) => current ? { ...current, error: readableError(result.error) } : current)
-      return
-    }
-    const orderId = result.orderId!
-    setPlaced((prev) => new Set(prev).add(review.key))
-    setReview((current) => current ? { ...current, orderId, status: result.status ?? 'ACCEPTED', error: undefined } : current)
-    await new Promise((resolve) => setTimeout(resolve, 3000))
-    const status = await schwabOrderStatus(orderAccount, orderId)
-    setBusy(false)
-    setReview((current) => current?.orderId === orderId
-      ? { ...current, status: status.ok ? status.status ?? 'UNKNOWN' : current.status, error: status.ok ? undefined : `Status check: ${readableError(status.error)}` }
-      : current)
-  }
-
-  const eligibleItems = items.filter((it) => !placed.has(it.symbol + it.bucket))
-  const selectedItems = eligibleItems.filter((it) => selected.has(it.symbol + it.bucket))
-  const selectAll = () => {
-    const eligible = eligibleItems.slice(0, 40).map((it) => it.symbol + it.bucket)
-    setSelected((current) => current.size === eligible.length && eligible.every((key) => current.has(key))
-      ? new Set()
-      : new Set(eligible))
-  }
-  const openBulk = () => {
-    if (!selectedItems.length) return
-    setBatch({
-      accountId: orderAccount,
-      accountName: accName,
-      stage: 'edit',
-      rows: selectedItems.map((item) => ({
-        key: item.symbol + item.bucket,
-        item,
-        requestId: crypto.randomUUID(),
-        order: buildOrder(item, 'LIMIT'),
-        state: 'pending',
-      })),
-    })
-  }
-  const setBatchRow = (key: string, update: Partial<BatchRow>) =>
-    setBatch((current) => current ? {
-      ...current,
-      rows: current.rows.map((row) => row.key === key ? { ...row, ...update } : row),
-    } : current)
-  const previewBulk = async () => {
-    if (!batch) return
-    const rows: BatchRow[] = batch.rows.map((row) => ({
-      ...row,
-      requestId: crypto.randomUUID(),
-      state: 'pending',
-      preview: undefined,
-      error: undefined,
-    }))
-    setBatch({ ...batch, rows, stage: 'edit' })
-    setBusy(true)
-    for (const row of rows) {
-      setBatchRow(row.key, { state: 'previewing' })
-      const result = await schwabPreviewOrder(batch.accountId, row.requestId, row.order)
-      if (result.ok) {
-        row.state = 'ready'
-        row.preview = result.preview ?? {}
-        setBatchRow(row.key, { state: 'ready', preview: row.preview, error: undefined })
-      } else {
-        row.state = 'failed'
-        row.error = readableError(result.error)
-        setBatchRow(row.key, { state: 'failed', error: row.error })
-      }
-    }
-    setBusy(false)
-    setBatch((current) => current ? { ...current, stage: 'review' } : current)
-  }
-  const submitBulk = async () => {
-    if (!batch || batch.rows.some((row) => row.state !== 'ready')) return
-    const rows = batch.rows.map((row) => ({ ...row }))
-    setBusy(true)
-    setBatch({ ...batch, rows, stage: 'submitting' })
-    const accepted: BatchRow[] = []
-    let stopped = false
-    for (const row of rows) {
-      if (stopped) {
-        row.state = 'not_attempted'
-        setBatchRow(row.key, { state: 'not_attempted' })
-        continue
-      }
-      row.state = 'submitting'
-      setBatchRow(row.key, { state: 'submitting' })
-      const result = await schwabPlaceOrder(batch.accountId, row.requestId, row.order)
-      if (!result.ok || !result.orderId) {
-        row.state = 'failed'
-        row.error = readableError(result.error)
-        setBatchRow(row.key, { state: 'failed', error: row.error })
-        stopped = true
-        continue
-      }
-      row.state = 'accepted'
-      row.orderId = result.orderId
-      row.status = result.status ?? 'ACCEPTED'
-      accepted.push(row)
-      setPlaced((current) => new Set(current).add(row.key))
-      setSelected((current) => {
-        const next = new Set(current)
-        next.delete(row.key)
-        return next
-      })
-      setBatchRow(row.key, { state: 'accepted', orderId: row.orderId, status: row.status })
-    }
-    if (accepted.length) {
-      await new Promise((resolve) => setTimeout(resolve, 3000))
-      for (const row of accepted) {
-        const result = await schwabOrderStatus(batch.accountId, row.orderId!)
-        row.status = result.ok ? result.status ?? 'UNKNOWN' : row.status
-        setBatchRow(row.key, {
-          status: row.status,
-          error: result.ok ? undefined : `Status check: ${readableError(result.error)}`,
-        })
-      }
-    }
-    setBusy(false)
-    setBatch((current) => current ? { ...current, stage: 'complete' } : current)
-  }
-
-  const batchExposure = batch?.rows.reduce(
-    (sum, row) => sum + row.item.shares * Number(row.order.price ?? row.item.price),
-    0,
-  ) ?? 0
-  const batchAccount = accounts.find((account) => account.id === batch?.accountId)
-  const batchFunding = batchAccount?.buyingPower ?? batchAccount?.cash ?? 0
-  const batchCapacity = batch?.accountId === orderAccount ? capacity : null
-  const batchOverCapacity = !!batchCapacity && batchExposure > batchCapacity.maxOrderSpend + 0.005
-  const allBatchReady = !!batch?.rows.length && batch.rows.every((row) => row.state === 'ready')
-
-  return (
-    <div className="mt-4 card p-5">
-      <div className="mb-1 flex flex-wrap items-center gap-2">
-        <ClipboardList size={18} className="text-brand" />
-        <h3 className="text-lg font-semibold">Order Queue</h3>
-        <span className={clsx('rounded-md px-2 py-1 text-[10px] font-semibold uppercase tracking-wide', live ? 'bg-pos/10 text-pos' : 'bg-[#c7a96b]/10 text-[#d8bd7a]')}>{live ? 'Broker holding orders' : 'Planning only'}</span>
-        <span className="text-xs text-faint">{placed.size}/{items.length} placed · ≈ {usd(totalSpend)}</span>
-        <div className="ml-auto flex items-center gap-2">
-          <span className="text-xs text-muted">Account</span>
-          <select
-            value={orderAccount}
-            onChange={(e) => setOrderAccount(e.target.value)}
-            className="rounded-lg border border-border bg-surface-2 px-2 py-1.5 text-sm text-ink outline-none"
-          >
-            {accounts.map((a) => (
-              <option key={a.id} value={a.id}>{a.name} ····{a.mask}</option>
-            ))}
-          </select>
-          <Button onClick={copyAll}>
-            {copied === '__all__' ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy all</>}
-          </Button>
-        </div>
-      </div>
-      <p className="mb-3 text-xs text-faint">
-        Buys from the calculator above, queued for review. Individual orders may be limit or market; bulk submission is limit-only and stops on the first failure.
-      </p>
-
-      {items.length > 0 && (
-        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border-soft bg-surface-2/40 p-2.5 text-xs">
-          <label className="flex cursor-pointer items-center gap-2 text-muted">
-            <input
-              type="checkbox"
-              checked={eligibleItems.length > 0 && selected.size === Math.min(eligibleItems.length, 40)}
-              onChange={selectAll}
-              className="h-4 w-4 accent-[#4d8dff]"
-            />
-            Select {eligibleItems.length > 40 ? 'first 40' : 'all'}
-          </label>
-          <span className="text-faint">{selectedItems.length} selected · max 40</span>
-          <Button
-            variant="primary"
-            disabled={!live || !wholeShares || !orderAccount || selectedItems.length === 0}
-            onClick={openBulk}
-            className="ml-auto py-1.5 text-xs"
-          >
-            <ListChecks size={14} /> Bulk review
-          </Button>
-        </div>
-      )}
-
-      {!live && (
-        <div className="mb-3 rounded-lg border border-[#3a2a12] bg-[#241a0c]/60 p-3 text-xs text-[#e7c88f]">
-          Live ordering is available only after loading a live Schwab sync. Sample and imported accounts stay review-only.
-        </div>
-      )}
-
-      {items.length === 0 ? (
-        <div className="py-8 text-center text-sm text-muted">
-          Nothing to buy at this contribution — you're at or above target everywhere. Raise the contribution above to generate orders.
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {items.map((it) => {
-            const k = it.symbol + it.bucket
-            return (
-              <div key={k} className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-surface-2/40 px-3 py-2.5 text-sm">
-                <input
-                  type="checkbox"
-                  title="Select for bulk review"
-                  checked={selected.has(k)}
-                  disabled={placed.has(k)}
-                  onChange={() => toggleSelected(k)}
-                  className="h-4 w-4 accent-[#4d8dff] disabled:opacity-40"
-                />
-                <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-[#123024] text-[#3fd88a]">BUY</span>
-                <span className="num font-semibold">{wholeShares ? it.shares : `~${it.shares}`}</span>
-                <span className="font-semibold">{it.symbol}</span>
-                <span className="text-xs text-faint">@ market · {usd(it.price)}</span>
-                <span className="rounded-md px-1.5 py-0.5 text-[10px]" style={{ background: BUCKET_COLOR[it.bucket] + '22', color: BUCKET_COLOR[it.bucket] }}>{it.bucket}</span>
-                <span className={clsx('num ml-auto', placed.has(k) && 'text-faint line-through')}>≈ {usd(it.spend)}</span>
-                <button
-                  onClick={() => doCopy(k, line(it))}
-                  className="flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-1 text-[11px] font-medium text-muted hover:text-ink"
-                >
-                  {copied === k ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy</>}
-                </button>
-                <Button
-                  variant="primary"
-                  disabled={!live || !wholeShares || placed.has(k) || !orderAccount}
-                  onClick={() => openOrder(k, it)}
-                  className="py-1 text-[11px]"
-                >
-                  <ShieldCheck size={12} /> Preview
-                </Button>
-              </div>
-            )
-          })}
-        </div>
-      )}
-
-
-      <Modal
-        open={!!review}
-        onClose={() => !busy && setReview(null)}
-        title={review?.orderId ? 'Order submitted' : 'Review Schwab order'}
-        subtitle="One confirmation submits one order. Review every field before continuing."
-        footer={review && !review.orderId ? (
-          <>
-            <Button onClick={() => setReview(null)} disabled={busy}>Cancel</Button>
-            <Button
-              variant="primary"
-              onClick={review.preview === undefined ? previewOrder : placeOrder}
-              disabled={busy}
-            >
-              {busy
-                ? <><LoaderCircle size={14} className="animate-spin" /> Working…</>
-                : review.preview === undefined ? 'Preview with Schwab' : 'Confirm & place order'}
-            </Button>
-          </>
-        ) : review?.orderId ? <Button onClick={() => setReview(null)} disabled={busy}>Close</Button> : undefined}
-      >
-        {review && (
-          <div className="space-y-4 text-sm">
-            <div className="rounded-xl border border-border-soft bg-surface-2/50 p-4">
-              <div className="flex items-center justify-between"><span className="text-muted">Account</span><span>{accName}</span></div>
-              <div className="mt-2 flex items-center justify-between"><span className="text-muted">Action</span><span className="font-semibold text-pos">BUY</span></div>
-              <div className="mt-2 flex items-center justify-between"><span className="text-muted">Security</span><span className="font-semibold">{review.item.symbol}</span></div>
-              <div className="mt-2 flex items-center justify-between"><span className="text-muted">Quantity</span><span className="num font-semibold">{review.item.shares} whole shares</span></div>
-              <div className="mt-2 flex items-center justify-between gap-4">
-                <span className="text-muted">Order type</span>
-                <select
-                  value={review.order.orderType}
-                  disabled={busy || review.preview !== undefined}
-                  onChange={(e) => {
-                    const orderType = e.target.value as 'MARKET' | 'LIMIT'
-                    setReview((current) => current ? {
-                      ...current,
-                      requestId: crypto.randomUUID(),
-                      order: buildOrder(current.item, orderType),
-                      preview: undefined,
-                      error: undefined,
-                    } : current)
-                  }}
-                  className="rounded-lg border border-border bg-surface px-2 py-1 text-ink disabled:opacity-60"
-                >
-                  <option value="LIMIT">Limit (recommended)</option>
-                  <option value="MARKET">Market</option>
-                </select>
-              </div>
-              {review.order.orderType === 'LIMIT' && (
-                <div className="mt-2 flex items-center justify-between gap-4">
-                  <span className="text-muted">Limit price</span>
-                  <div className="flex items-center rounded-lg border border-border bg-surface px-2">
-                    <span className="text-faint">$</span>
-                    <input
-                      type="number"
-                      min="0.01"
-                      max="1000000"
-                      step="0.01"
-                      value={review.order.price ?? ''}
-                      disabled={busy || review.preview !== undefined}
-                      onChange={(e) => setReview((current) => current ? {
-                        ...current,
-                        requestId: crypto.randomUUID(),
-                        order: { ...current.order, price: e.target.value },
-                        preview: undefined,
-                        error: undefined,
-                      } : current)}
-                      className="num w-24 bg-transparent py-1 text-right outline-none disabled:opacity-60"
-                    />
-                  </div>
-                </div>
-              )}
-              <div className="mt-2 flex items-center justify-between"><span className="text-muted">Timing</span><span>Day · Regular session</span></div>
-              <div className="mt-2 flex items-center justify-between"><span className="text-muted">Calculator estimate</span><span className="num">≈ {usd(review.item.spend)}</span></div>
-            </div>
-            {busy && !review.preview && <div className="flex items-center gap-2 text-muted"><LoaderCircle size={15} className="animate-spin" /> Requesting Schwab preview…</div>}
-            {review.preview !== undefined && !review.orderId && (
-              <div className="rounded-lg border border-[#17472f] bg-[#123024]/70 p-3">
-                <div className="font-semibold text-pos">Schwab preview passed</div>
-                <p className="mt-1 text-xs text-muted">Schwab accepted this payload for preview. Confirming below sends the live order.</p>
-                {Object.keys(review.preview as object).length > 0 && (
-                  <details className="mt-2 text-xs text-muted"><summary className="cursor-pointer">Preview details</summary><pre className="mt-2 overflow-x-auto whitespace-pre-wrap">{JSON.stringify(review.preview, null, 2)}</pre></details>
-                )}
-              </div>
-            )}
-            {review.orderId && (
-              <div className="rounded-lg border border-[#17472f] bg-[#123024]/70 p-3">
-                <div className="font-semibold text-pos">Accepted by Schwab</div>
-                <div className="mt-1 text-xs">Order ID: <span className="num">{review.orderId}</span> · Status: <span className="font-semibold">{review.status}</span></div>
-                {busy && <div className="mt-2 flex items-center gap-2 text-xs text-muted"><LoaderCircle size={13} className="animate-spin" /> Checking order status…</div>}
-              </div>
-            )}
-            {review.error && <div className="rounded-lg border border-[#5a2631] bg-[#33161d] p-3 text-sm text-[#f2607a]">{review.error}</div>}
-            {!wholeShares && <div className="text-xs text-[#f0a94a]">Switch the calculator to whole shares before previewing an order.</div>}
-          </div>
-        )}
-      </Modal>
-
-      <Modal
-        open={!!batch}
-        onClose={() => !busy && setBatch(null)}
-        title={batch?.stage === 'complete' ? 'Bulk order results' : 'Bulk Schwab review'}
-        subtitle="Limit orders are previewed and submitted one at a time. Submission stops on the first failure."
-        width="max-w-3xl"
-        footer={batch ? (
-          <>
-            <Button onClick={() => setBatch(null)} disabled={busy}>{batch.stage === 'complete' ? 'Close' : 'Cancel'}</Button>
-            {batch.stage !== 'complete' && batch.stage !== 'submitting' && (
-              <Button
-                variant="primary"
-                disabled={busy || (batch.stage === 'review' && (!allBatchReady || batchOverCapacity))}
-                onClick={batch.stage === 'review' && allBatchReady ? submitBulk : previewBulk}
-              >
-                {busy
-                  ? <><LoaderCircle size={14} className="animate-spin" /> Working…</>
-                  : batch.stage === 'review' && allBatchReady
-                    ? `Confirm & submit ${batch.rows.length} orders`
-                    : `Preview ${batch.rows.length} orders`}
-              </Button>
-            )}
-          </>
-        ) : undefined}
-      >
-        {batch && (
-          <div className="space-y-4 text-sm">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-lg bg-surface-2 p-3"><div className="text-xs text-faint">ACCOUNT</div><div className="mt-1 font-semibold">{batch.accountName}</div></div>
-              <div className="rounded-lg bg-surface-2 p-3"><div className="text-xs text-faint">ORDERS</div><div className="num mt-1 font-semibold">{batch.rows.length}</div></div>
-              <div className="rounded-lg bg-surface-2 p-3"><div className="text-xs text-faint">LIMIT EXPOSURE</div><div className="num mt-1 font-semibold">{usd(batchExposure)}</div></div>
-              <div className="rounded-lg bg-surface-2 p-3"><div className="text-xs text-faint">{batchAccount?.buyingPower != null ? 'BUYING POWER' : 'CASH'}</div><div className="num mt-1 font-semibold">{usd(batchFunding)}</div></div>
-            </div>
-            {batchCapacity && (
-              <div className={clsx(
-                'rounded-lg border p-3 text-xs',
-                batchOverCapacity
-                  ? 'border-[#5a2631] bg-[#33161d] text-[#f2607a]'
-                  : 'border-[#17472f] bg-[#123024]/60 text-[#8fe3b5]',
-              )}>
-                50% minimum equity: {usd(batchCapacity.maxOrderSpend)} maximum order spend · projected equity after this batch: {pct((1 - batchCapacity.projectedUsage(batchExposure)) * 100)}
-                {batchOverCapacity && <span className="ml-2 font-semibold">Over by {usd(batchExposure - batchCapacity.maxOrderSpend)}. Submission is disabled.</span>}
-              </div>
-            )}
-            {batchExposure > batchFunding && (
-              <div className="flex items-start gap-2 rounded-lg border border-[#5a3a16] bg-[#38240f] p-3 text-xs text-[#f0a94a]">
-                <CircleAlert size={15} className="mt-0.5 shrink-0" /> Limit exposure exceeds the account’s reported {batchAccount?.buyingPower != null ? 'buying power' : 'cash'} by {usd(batchExposure - batchFunding)}. Schwab may reject one or more orders.
-              </div>
-            )}
-            <div className="max-h-[48vh] overflow-y-auto rounded-xl border border-border-soft">
-              <table className="w-full min-w-[650px] text-sm">
-                <thead className="sticky top-0 bg-surface">
-                  <tr className="text-left text-xs text-muted">
-                    <th className="px-3 py-2">Symbol</th><th className="px-3 py-2 text-right">Shares</th><th className="px-3 py-2 text-right">Limit</th><th className="px-3 py-2 text-right">Exposure</th><th className="px-3 py-2">Result</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {batch.rows.map((row) => (
-                    <tr key={row.key} className="border-t border-border-soft">
-                      <td className="px-3 py-2 font-semibold">{row.item.symbol}</td>
-                      <td className="num px-3 py-2 text-right">{row.item.shares}</td>
-                      <td className="px-3 py-2 text-right">
-                        <div className="inline-flex items-center rounded border border-border bg-surface-2 px-1.5">
-                          <span className="text-faint">$</span>
-                          <input
-                            type="number" min="0.01" max="1000000" step="0.01"
-                            value={row.order.price ?? ''}
-                            disabled={busy || batch.stage === 'submitting' || batch.stage === 'complete'}
-                            onChange={(e) => setBatchRow(row.key, {
-                              requestId: crypto.randomUUID(),
-                              order: { ...row.order, price: e.target.value },
-                              state: 'pending', preview: undefined, error: undefined,
-                            })}
-                            className="num w-20 bg-transparent py-1 text-right outline-none disabled:opacity-60"
-                          />
-                        </div>
-                      </td>
-                      <td className="num px-3 py-2 text-right">{usd(row.item.shares * Number(row.order.price ?? 0))}</td>
-                      <td className="px-3 py-2 text-xs">
-                        {row.state === 'pending' && <span className="text-faint">Ready to preview</span>}
-                        {(row.state === 'previewing' || row.state === 'submitting') && <span className="flex items-center gap-1 text-muted"><LoaderCircle size={12} className="animate-spin" /> {row.state === 'previewing' ? 'Previewing' : 'Submitting'}</span>}
-                        {row.state === 'ready' && <span className="font-semibold text-pos">Preview passed</span>}
-                        {row.state === 'accepted' && <span className="font-semibold text-pos">{row.status} · #{row.orderId}</span>}
-                        {row.state === 'failed' && <span className="text-neg">{row.error || 'Failed'}</span>}
-                        {row.state === 'not_attempted' && <span className="text-[#f0a94a]">Not attempted</span>}
-                        {row.error && row.state === 'accepted' && <div className="mt-1 text-[#f0a94a]">{row.error}</div>}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {batch.stage === 'review' && allBatchReady && (
-              <div className="rounded-lg border border-[#17472f] bg-[#123024]/70 p-3 text-xs text-muted">
-                All {batch.rows.length} previews passed. The next confirmation submits these live orders sequentially.
-              </div>
-            )}
-            {batch.stage === 'review' && !allBatchReady && (
-              <div className="rounded-lg border border-[#5a2631] bg-[#33161d] p-3 text-xs text-[#f2607a]">
-                One or more previews failed. No orders were submitted. Correct the limit prices or selection, then preview again.
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
-    </div>
-  )
 }
 
 function RebalanceInsights({

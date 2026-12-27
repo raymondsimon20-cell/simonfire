@@ -4,6 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "test:equity-orders": "tsc -p scripts/tsconfig.equity-orders.test.json && NODE_PATH=./node_modules node /tmp/simonfire-equity-order-tests/scripts/test-equity-orders.js && NODE_PATH=./node_modules node /tmp/simonfire-equity-order-tests/scripts/test-allocation-orders-ui.js",
+    "test:trading-session": "sh scripts/test-trading-session.sh",
     "test:allocation-research": "tsc -p scripts/tsconfig.allocation-research.test.json && node /tmp/simonfire-allocation-research-tests/scripts/test-allocation-research.js && node /tmp/simonfire-allocation-research-tests/scripts/test-allocation-research-api.js && node /tmp/simonfire-allocation-research-tests/scripts/test-holding-reference.js && tsc -p scripts/tsconfig.allocation-persistence.test.json && NODE_PATH=./node_modules node /tmp/simonfire-allocation-persistence-tests/scripts/test-allocation-persistence.js && NODE_PATH=./node_modules node /tmp/simonfire-allocation-persistence-tests/scripts/test-allocation-preferences.js && NODE_PATH=./node_modules node /tmp/simonfire-allocation-persistence-tests/scripts/test-allocation-save-api.js",
     "test:funding-cleanup": "tsc -p scripts/tsconfig.funding-cleanup.test.json && node /tmp/simonfire-funding-cleanup-tests/scripts/test-funding-cleanup.js",
     "test:statement-holdings": "tsc -p scripts/tsconfig.statement-holdings.test.json && node /tmp/simonfire-statement-holdings-tests/scripts/test-statement-holdings.js",

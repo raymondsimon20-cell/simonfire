@@ -248,6 +248,8 @@ export interface SchwabOrderResult {
   preflight?: {
     waitingForMarket?: boolean
     estimatedSpend?: number | null
+    quoteAgeSeconds?: number | null
+    quoteSymbol?: string | null
     modeledRisk?: OrderModeledRisk | null
     executable: boolean
     checkedAt: number

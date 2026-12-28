@@ -100,6 +100,9 @@ export interface OrderDependencies {
   fetchDailyCloses?: typeof fetchDailyCloses
 }
 
+class MarketEvidenceError extends Error {}
+const canonicalEquitySymbol = (symbol: string) => symbol.trim().toUpperCase().replace(/^BRK[./-]([AB])$/, 'BRK.$1')
+
 async function equityPreflight(deps: OrderDependencies, hash: string, token: string, order: any, marketBudget?: number) {
   const issues: string[] = []
   let maxOrderSpend: number | null = null
@@ -112,28 +115,43 @@ async function equityPreflight(deps: OrderDependencies, hash: string, token: str
   let regularSessionEnd: number | null = null
   let marketOpensAt: number | null = null
   let marketClosedIssue: string | undefined
+  let quoteVerified = false
+  const quoteSymbol = canonicalEquitySymbol(leg.instrument.symbol).replace(/^BRK\.([AB])$/, 'BRK/$1')
   if (!market && !Number.isInteger(leg.quantity) && spend != null && spend < 1) issues.push('Fractional purchases require at least $1. Adjust the plan and preview again.')
   if (market) {
     if (Number.isInteger(leg.quantity) || !validEquityLimit(marketBudget)) issues.push('Use a limit order for whole shares. Fractional market buys require a reviewed spending reserve.')
+    const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(startedAt)
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+    const [quoteResponse, hoursResponse] = await Promise.allSettled([
+      deps.fetch(`${MARKET_BASE}/quotes?${new URLSearchParams({ symbols: quoteSymbol, fields: 'quote' })}`, { headers, cache: 'no-store', signal: AbortSignal.timeout(12_000) }),
+      deps.fetch(`${MARKET_BASE}/markets/equity?${new URLSearchParams({ date })}`, { headers, cache: 'no-store', signal: AbortSignal.timeout(12_000) }),
+    ])
     try {
-      const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(startedAt)
-      const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' }
-      const [quoteResponse, hoursResponse] = await Promise.all([
-        deps.fetch(`${MARKET_BASE}/quotes?${new URLSearchParams({ symbols: leg.instrument.symbol, fields: 'quote' })}`, { headers, cache: 'no-store' }),
-        deps.fetch(`${MARKET_BASE}/markets/equity?${new URLSearchParams({ date })}`, { headers, cache: 'no-store' }),
-      ])
-      if (!quoteResponse.ok || !hoursResponse.ok) throw new Error('market data unavailable')
-      const entry = (await quoteResponse.json())[leg.instrument.symbol]
+      if (quoteResponse.status !== 'fulfilled') throw new Error('quote request failed')
+      if (!quoteResponse.value.ok) throw new MarketEvidenceError(`${leg.instrument.symbol}: Schwab could not load the live quote (HTTP ${quoteResponse.value.status}). Preview again.`)
+      const quotes = await quoteResponse.value.json()
+      const entry = quotes?.[quoteSymbol] ?? quotes?.[leg.instrument.symbol]
+      if (!entry) throw new MarketEvidenceError(`${leg.instrument.symbol}: Schwab returned no quote for ${quoteSymbol}. Refresh and preview again.`)
+      if (entry.symbol != null && canonicalEquitySymbol(String(entry.symbol)) !== canonicalEquitySymbol(leg.instrument.symbol)) throw new MarketEvidenceError(`${leg.instrument.symbol}: Schwab returned a quote for a different security. Preview again.`)
+      if (entry.assetMainType != null && entry.assetMainType !== 'EQUITY') throw new MarketEvidenceError(`${leg.instrument.symbol}: The returned quote is not an equity quote. Preview again.`)
       const quote = entry?.quote
-      quoteTime = typeof quote?.quoteTime === 'number' && Number.isFinite(quote.quoteTime) ? quote.quoteTime : null
-      const current = quoteTime != null && deps.now() >= quoteTime && deps.now() - quoteTime <= 60_000
-      if (entry?.realtime !== true || !current || typeof quote?.askPrice !== 'number' || !Number.isFinite(quote.askPrice) || quote.askPrice <= 0 || typeof quote?.bidPrice !== 'number' || !Number.isFinite(quote.bidPrice) || quote.bidPrice <= 0 || quote.askPrice < quote.bidPrice) throw new Error('quote unavailable')
+      quoteTime = typeof quote?.quoteTime === 'number' && Number.isFinite(quote.quoteTime) && quote.quoteTime > 0 ? quote.quoteTime : null
+      if (entry.realtime !== true) throw new MarketEvidenceError(`${leg.instrument.symbol}: Schwab's quote is delayed or not verified real-time. Refresh the quote before placing a market order.`)
+      if (quoteTime == null) throw new MarketEvidenceError(`${leg.instrument.symbol}: Schwab's quote has no usable timestamp. Preview again.`)
+      if (deps.now() < quoteTime) throw new MarketEvidenceError(`${leg.instrument.symbol}: Schwab's quote timestamp is in the future. Preview again.`)
+      if (deps.now() - quoteTime > 60_000) throw new MarketEvidenceError(`${leg.instrument.symbol}: Schwab's quote is ${Math.floor((deps.now() - quoteTime) / 1000)} seconds old (60-second limit). Preview again.`)
+      if (typeof quote?.askPrice !== 'number' || !Number.isFinite(quote.askPrice) || quote.askPrice <= 0 || typeof quote?.bidPrice !== 'number' || !Number.isFinite(quote.bidPrice) || quote.bidPrice <= 0 || quote.askPrice < quote.bidPrice) throw new MarketEvidenceError(`${leg.instrument.symbol}: Schwab returned a missing or invalid bid/ask. Preview again.`)
+      quoteVerified = true
       estimatedSpend = quote.askPrice * leg.quantity
       if (estimatedSpend < 1) issues.push('Schwab fractional purchases require at least $1 at the current ask. Adjust the plan and preview again.')
       // The reviewed reserve already includes 5%. Let price movement consume
       // that buffer instead of requiring a second buffer at the current ask.
       if (spend != null && estimatedSpend > spend + .000001) issues.push(`The live ask estimate of $${estimatedSpend.toFixed(2)} exceeds your reviewed $${spend.toFixed(2)} market reserve. Sync and review an updated plan.`)
-      const hours = (await hoursResponse.json()).equity
+    } catch (error) { issues.push(error instanceof MarketEvidenceError ? error.message : `${leg.instrument.symbol}: Schwab's live quote could not be loaded. Preview again.`) }
+    try {
+      if (hoursResponse.status !== 'fulfilled') throw new Error('hours request failed')
+      if (!hoursResponse.value.ok) throw new MarketEvidenceError(`Schwab regular-session hours could not be loaded (HTTP ${hoursResponse.value.status}). Preview again.`)
+      const hours = (await hoursResponse.value.json()).equity
       const entries = hours && typeof hours === 'object' ? Object.values(hours).filter((value: any) => value?.date === date && typeof value.isOpen === 'boolean') as any[] : []
       if (!entries.length) throw new Error('market hours unavailable')
       const sessions = entries.filter(value => value.isOpen).flatMap(value => Array.isArray(value.sessionHours?.regularMarket) ? value.sessionHours.regularMarket : [])
@@ -148,7 +166,7 @@ async function equityPreflight(deps: OrderDependencies, hash: string, token: str
         marketClosedIssue = opening ? `The regular market session opens ${opening}. Request a fresh preview then.` : 'The regular market session is closed. Request a fresh preview during the next regular session.'
         issues.push(marketClosedIssue)
       }
-    } catch { issues.push('A fresh real-time ask and regular-session hours could not be verified. Market purchases are unavailable until refreshed.') }
+    } catch (error) { issues.push(error instanceof MarketEvidenceError ? error.message : 'Schwab regular-session hours could not be verified. Preview again.') }
   }
   try {
     const response = await deps.fetch(`${API_BASE}/accounts/${encodeURIComponent(hash)}?fields=positions`, {
@@ -162,9 +180,10 @@ async function equityPreflight(deps: OrderDependencies, hash: string, token: str
       if (result.capacity.alreadyOverLimit || (spend != null && spend > maxOrderSpend + .000001)) issues.push('Order exceeds current broker buying power, cash, SMA, or the 50% minimum equity spending limit.')
     }
   } catch { issues.push('Fresh balances for the selected Schwab account are unavailable. No order can be placed.') }
-  if (market && (deps.now() < startedAt || deps.now() - startedAt > 60_000 || quoteTime == null || deps.now() - quoteTime > 60_000)) issues.push('Market evidence expired. Preview again.')
+  if (market && quoteVerified && (deps.now() < startedAt || deps.now() - startedAt > 60_000 || quoteTime == null || deps.now() - quoteTime > 60_000)) issues.push(`${leg.instrument.symbol}: The quote became stale during account checks. Preview again.`)
   if (market && regularSessionEnd != null && deps.now() >= regularSessionEnd) issues.push('The regular market session ended. Preview again when the market is open.')
-  return { executable: issues.length === 0 && maxOrderSpend != null && spend != null, waitingForMarket: marketClosedIssue != null && issues.length === 1, marketOpensAt, checkedAt: deps.now(), spend, maxOrderSpend, estimatedSpend, quoteTime, issues }
+  const quoteAgeSeconds = quoteTime != null && deps.now() >= quoteTime ? Math.floor((deps.now() - quoteTime) / 1000) : null
+  return { executable: issues.length === 0 && maxOrderSpend != null && spend != null, waitingForMarket: marketClosedIssue != null && issues.length === 1, marketOpensAt, checkedAt: deps.now(), spend, maxOrderSpend, estimatedSpend, quoteTime, quoteAgeSeconds, quoteSymbol: market ? quoteSymbol : null, issues }
 }
 
 // A successful HTTP response can still contain a refusal. A matching accepted

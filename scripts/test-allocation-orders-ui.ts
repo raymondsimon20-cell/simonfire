@@ -86,15 +86,25 @@ assert.doesNotMatch(smallDialog, /Maximum purchase/)
 assert.doesNotMatch(smallDialog, /Confirm &amp; place order/)
 const details = renderToStaticMarkup(React.createElement(orderModule.BrokerPreviewDetails, { preview: {
   data: { orderValidationResult: { rejects: null, accepts: [] }, orderId: 0 },
-  executable: false, checkedAt: Date.now(), fingerprint: 'fixture', issues: [],
+  executable: false, checkedAt: Date.now(), fingerprint: 'fixture', issues: [], quoteSymbol: 'BRK/B', quoteAgeSeconds: 14,
 } }))
 assert.match(details, /<details/)
 assert.match(details, /Broker preview details/)
 assert.match(details, /&quot;rejects&quot;: null/)
 assert.match(details, /A preview does not submit an order/)
-const waitingLabel = renderToStaticMarkup(React.createElement(orderModule.PreviewResultLabel, { row: { state: 'waiting' }, expired: false }))
+assert.match(details, /Quote lookup: BRK\/B · 14s old at check/)
+const waitingLabel = renderToStaticMarkup(React.createElement(orderModule.PreviewResultLabel, { row: { state: 'waiting' }, now: Date.now() }))
 assert.match(waitingLabel, /role="status"/)
 assert.match(waitingLabel, /Waiting for market/)
 assert.doesNotMatch(waitingLabel, /Failed|text-neg/)
+const countdownOrder = equity.createEquityReview({ key: 'SYNTH', accountId: 'selected', planKey: 'fixture', requestId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', symbol: 'SYNTH', quantity: .125, price: 10 })
+countdownOrder.state = 'ready'
+countdownOrder.preview = { data: {}, executable: true, checkedAt: 1_800_000_000_000, fingerprint: 'fixture', issues: [] }
+const countdown = renderToStaticMarkup(React.createElement(orderModule.PreviewResultLabel, { row: countdownOrder, now: 1_800_000_015_000 }))
+assert.match(countdown, /45s left/, 'Show the time left instead of silently expiring during review')
+const expiredCountdown = renderToStaticMarkup(React.createElement(orderModule.PreviewResultLabel, { row: countdownOrder, now: 1_800_000_060_000 }))
+assert.match(expiredCountdown, /Preview expired/)
+const limitCountdown = renderToStaticMarkup(React.createElement(orderModule.PreviewResultLabel, { row: { ...countdownOrder, order: { ...countdownOrder.order, orderType: 'LIMIT', price: '10.00' } }, now: 1_800_000_015_000 }))
+assert.match(limitCountdown, /9m 45s left/)
 assert.equal(brokerCalls, 0, 'Opening initialSymbol must never preview, place, or fetch order status')
 console.log('Allocation order UI contract passed: initialSymbol matching review, correct snapshot fields, disabled unverified preview, planning copy/export, no automatic broker calls.')

@@ -24,6 +24,8 @@ function fixture(enabled = true) {
   let quote: Record<string, unknown> = { bidPrice: 9.99, askPrice: 10, quoteTime: now }
   let realtime = true, sessionOpen = true
   let marketWindow: { start: number; end: number } | undefined
+  let quotePayload: unknown
+  const requestedQuoteSymbols: string[] = []
   const submittedOrders: unknown[] = []
   const deps: OrderDependencies = {
     appUrl: 'https://example.test', placementEnabled: enabled,
@@ -41,7 +43,7 @@ function fixture(enabled = true) {
     fetch: async (url, init) => {
       assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fixture-token')
       const path = String(url)
-      if (path.includes('/quotes?')) return Response.json({ SYNTH: { realtime, quote } })
+      if (path.includes('/quotes?')) { requestedQuoteSymbols.push(new URL(path).searchParams.get('symbols')!); return Response.json(quotePayload ?? { SYNTH: { realtime, quote } }) }
       if (path.includes('/markets/equity?')) return Response.json({ equity: { EQ: { date: new URL(path).searchParams.get('date'), isOpen: sessionOpen, sessionHours: { regularMarket: [{ start: new Date(marketWindow?.start ?? now - 1000).toISOString(), end: new Date(marketWindow?.end ?? now + 1000).toISOString() }] } } } })
       if (/\/accounts\/hash-[^/?]+(?:\?fields=positions)?$/.test(path)) {
         if (!available) return new Response(null, { status: 503 })
@@ -64,7 +66,8 @@ function fixture(enabled = true) {
     return { status: response.status, body: await response.json() }
   }
   return { call, records, deps, get tokenCalls() { return tokenCalls }, get submissions() { return submissions }, get previews() { return previews },
-    submittedOrders, setPreview: (value: unknown) => { previewBody = value },
+    submittedOrders, requestedQuoteSymbols, setPreview: (value: unknown) => { previewBody = value },
+    setQuotePayload: (value: unknown) => { quotePayload = value },
     setQuote: (value: Record<string, unknown>) => { quote = { ...quote, ...value } },
     delayed: () => { realtime = false }, closeSession: () => { sessionOpen = false },
     setMarketWindow: (start: number, end: number) => { marketWindow = { start, end } },
@@ -180,6 +183,22 @@ async function main() {
 }
 
 async function fractionalCases() {
+  const berkshire = fixture()
+  const berkshireOrder = { ...order('10.00', .168), orderType: 'MARKET', price: undefined,
+    orderLegCollection: [{ instruction: 'BUY', quantity: .168, instrument: { symbol: 'BRK.B', assetType: 'EQUITY' } }] }
+  berkshire.setQuotePayload({ 'BRK/B': { symbol: 'BRK/B', realtime: true, quote: { bidPrice: 9.99, askPrice: 10, quoteTime: berkshire.deps.now() } } })
+  const berkshirePreview = await berkshire.call('preview', { order: berkshireOrder, marketBudget: 1.77 })
+  assert.equal(berkshirePreview.body.preflight.executable, true, 'The order quote lookup must use Schwab\'s BRK/B spelling for displayed BRK.B')
+  assert.equal(berkshire.requestedQuoteSymbols[0], 'BRK/B')
+  assert.equal(berkshirePreview.body.preflight.quoteAgeSeconds, 0)
+  assert.equal((await berkshire.call('place', { order: berkshireOrder, marketBudget: 1.77 })).status, 201)
+  assert.equal((berkshire.submittedOrders.at(-1) as ReturnType<typeof order>).orderLegCollection[0].instrument.symbol, 'BRK.B', 'The display/order identity is preserved')
+  const alternateKey = fixture(); alternateKey.setQuotePayload({ 'BRK.B': { symbol: 'BRK/B', realtime: true, quote: { bidPrice: 9.99, askPrice: 10, quoteTime: alternateKey.deps.now() } } })
+  assert.equal((await alternateKey.call('preview', { order: berkshireOrder, marketBudget: 1.77 })).body.preflight.executable, true)
+  const wrongClass = fixture(); wrongClass.setQuotePayload({ 'BRK/B': { symbol: 'BRK/A', realtime: true, quote: { bidPrice: 9.99, askPrice: 10, quoteTime: wrongClass.deps.now() } } })
+  const wrongClassPreview = await wrongClass.call('preview', { order: berkshireOrder, marketBudget: 1.77 })
+  assert.equal(wrongClassPreview.body.preflight.executable, false)
+  assert.match(wrongClassPreview.body.preflight.issues.join(' '), /different security/)
   const projected = {
     status: 'ACCEPTED', session: 'NORMAL', duration: 'DAY', orderType: 'LIMIT', price: 10, quantity: 3.125,
     orderLegs: [{ finalSymbol: 'SYNTH', assetType: 'EQUITY', instruction: 'BUY', quantity: 3.125 }],
@@ -212,6 +231,37 @@ async function fractionalCases() {
   }
   const marketOrder = { ...order('10.00', .125), orderType: 'MARKET', price: undefined }
   const changes = { order: marketOrder, marketBudget: 1.32 }
+  for (const [configure, message] of [
+    [(x: ReturnType<typeof fixture>) => x.setQuotePayload({ OTHER: { realtime: true, quote: { bidPrice: 9.99, askPrice: 10, quoteTime: x.deps.now() } } }), /returned no quote/],
+    [(x: ReturnType<typeof fixture>) => x.setQuote({ quoteTime: null }), /no usable timestamp/],
+    [(x: ReturnType<typeof fixture>) => x.setQuote({ quoteTime: x.deps.now() - 61_000 }), /61 seconds old/],
+    [(x: ReturnType<typeof fixture>) => x.setQuote({ quoteTime: x.deps.now() + 1 }), /in the future/],
+    [(x: ReturnType<typeof fixture>) => x.delayed(), /delayed or not verified real-time/],
+    [(x: ReturnType<typeof fixture>) => x.setQuote({ bidPrice: 11 }), /invalid bid\/ask/],
+  ] as const) {
+    const badQuote = fixture(); configure(badQuote)
+    const result = await badQuote.call('preview', changes)
+    assert.equal(result.body.preflight.executable, false)
+    assert.match(result.body.preflight.issues.join(' '), message)
+    assert.doesNotMatch(result.body.preflight.issues.join(' '), /Market evidence expired|hours could not/, 'Missing or stale quotes must not be mislabeled as expired previews or missing hours')
+    assert.equal((await badQuote.call('place', changes)).status, 409)
+    assert.equal(badQuote.submissions, 0)
+  }
+  for (const [path, message, unrelated] of [['/quotes?', /live quote \(HTTP 403\)/, /hours could not/], ['/markets/equity?', /hours could not be loaded \(HTTP 403\)/, /live quote could not/]] as const) {
+    const denied = fixture(), read = denied.deps.fetch
+    denied.deps.fetch = async (url, init) => String(url).includes(path) ? Response.json({ error: 'Not entitled' }, { status: 403 }) : read(url, init)
+    const result = await denied.call('preview', changes)
+    assert.equal(result.body.preflight.executable, false)
+    assert.match(result.body.preflight.issues.join(' '), message)
+    assert.doesNotMatch(result.body.preflight.issues.join(' '), unrelated)
+  }
+  const slowCheck = fixture(), readSlow = slowCheck.deps.fetch
+  slowCheck.setMarketWindow(slowCheck.deps.now() - 1000, slowCheck.deps.now() + 3_600_000)
+  slowCheck.deps.fetch = async (url, init) => { if (String(url).includes('?fields=positions')) slowCheck.advance(61_000); return readSlow(url, init) }
+  const slowPreview = await slowCheck.call('preview', changes)
+  assert.equal(slowPreview.body.preflight.executable, false)
+  assert.equal(slowPreview.body.preflight.quoteAgeSeconds, 61)
+  assert.match(slowPreview.body.preflight.issues.join(' '), /became stale during account checks/)
   const movedInsideReserve = fixture(); movedInsideReserve.setQuote({ askPrice: 10.2 })
   assert.equal((await movedInsideReserve.call('preview', changes)).body.preflight.executable, true, 'The reviewed 5% reserve absorbs a small ask increase; do not add another 5%')
   assert.equal((await movedInsideReserve.call('place', changes)).status, 201)

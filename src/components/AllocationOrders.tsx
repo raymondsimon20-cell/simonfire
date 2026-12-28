@@ -11,7 +11,7 @@ import { usd, pct } from '../lib/format'
 import { BUCKET_COLOR, type Bucket } from '../lib/buckets'
 import { loadSchwabTradingStatus, schwabTradingLabel, type SchwabTradingStatus } from '../lib/schwab-trading'
 import {
-  createEquityReview, editEquityLimit, editEquityOrderType, equityConfirmationIssue, equityEstimate, equityFingerprint, equityOrderError, equityPreviewLife,
+  createEquityReview, editEquityLimit, editEquityOrderType, equityConfirmationIssue, equityEstimate, equityFingerprint, equityOrderError, equityPreviewSecondsRemaining,
   equityReviewIssue, equitySpend, runEquityOrders, type EquityReview, type EquityReviewContext,
 } from '../lib/equity-order-review'
 
@@ -42,12 +42,18 @@ function OrderType({ row, disabled, onChange }: { row: EquityReview; disabled: b
 
 function MarketNote({ row }: { row: EquityReview }) {
   const liveEstimate = row.preview?.estimatedSpend
-  return <p className="text-xs text-muted">Market orders have no price cap. Planning reserve: <strong>{usd(equitySpend(row))}</strong> (estimate + 5%). Final cost can be higher. {typeof liveEstimate === 'number' && Number.isFinite(liveEstimate) && <>Live ask estimate: <strong>{usd(liveEstimate)}</strong>. </>}Regular market hours only · preview expires after 60 seconds.</p>
+  const age = row.preview?.quoteAgeSeconds
+  return <p className="text-xs text-muted">Market orders have no price cap. Planning reserve: <strong>{usd(equitySpend(row))}</strong> (estimate + 5%). Final cost can be higher. {typeof liveEstimate === 'number' && Number.isFinite(liveEstimate) && <>Live ask estimate: <strong>{usd(liveEstimate)}</strong>. </>}{typeof age === 'number' && Number.isFinite(age) && age >= 0 && <>Quote age at check: {age}s. </>}Regular market hours only · preview expires after 60 seconds.</p>
 }
 
-export function PreviewResultLabel({ row, expired }: { row: EquityReview; expired: boolean }) {
+function previewTimeLeft(row: EquityReview, now: number) {
+  const seconds = equityPreviewSecondsRemaining(row, now)
+  return seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`
+}
+
+export function PreviewResultLabel({ row, now }: { row: EquityReview; now: number }) {
   if (row.state === 'waiting') return <span role="status" className="text-brand">Waiting for market</span>
-  if (row.state === 'ready') return <span>{expired ? 'Preview expired' : 'Preview received'}</span>
+  if (row.state === 'ready') return <span role="status">{equityPreviewSecondsRemaining(row, now) === 0 ? 'Preview expired' : `Preview received · ${previewTimeLeft(row, now)} left`}</span>
   if (row.state === 'failed') return <span className="text-neg">Failed</span>
   return null
 }
@@ -55,6 +61,7 @@ export function PreviewResultLabel({ row, expired }: { row: EquityReview; expire
 export function BrokerPreviewDetails({ preview }: { preview: NonNullable<EquityReview['preview']> }) {
   return <details className="mt-2 text-xs text-muted"><summary className="cursor-pointer">Broker preview details</summary>
     <p className="mt-2">This is Schwab’s preview response. A preview does not submit an order.</p>
+    {preview.quoteSymbol && <p className="mt-1">Quote lookup: {preview.quoteSymbol}{preview.quoteAgeSeconds != null ? ` · ${preview.quoteAgeSeconds}s old at check` : ' · timestamp unavailable'}</p>}
     <pre className="mt-2 max-h-64 max-w-full overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(preview.data, null, 2)}</pre>
   </details>
 }
@@ -213,7 +220,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
   const batchHasPreviews = !!batch?.rows.length && batch.rows.every(row => row.preview !== undefined)
   const batchWaiting = !!batch?.rows.some(row => row.state === 'waiting') && !batch.rows.some(row => row.state === 'failed')
   const singleHasPreview = review?.preview !== undefined
-  const expired = (row: EquityReview) => !!row.preview && (now < row.preview.checkedAt || now - row.preview.checkedAt >= equityPreviewLife(row))
+  const expired = (row: EquityReview) => !!row.preview && equityPreviewSecondsRemaining(row, now) === 0
   const needsNewPreview = !!review && (!singleHasPreview || !review.preview?.executable || expired(review) || review.preview?.fingerprint !== equityFingerprint(review))
   const batchNeedsPreview = !!batch && (!batchHasPreviews || batch.rows.some(row => !row.preview?.executable || expired(row)))
   const fundingNote = capacity
@@ -303,7 +310,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
           {(singlePreviewIssue || (singleHasPreview && singleConfirmIssue && !review.attempted)) && <p role={review.state === 'waiting' ? 'status' : 'alert'} className={`text-xs ${review.state === 'waiting' ? 'text-brand' : 'text-neg'}`}>{singlePreviewIssue || singleConfirmIssue}</p>}
           {review.preview && <div className="rounded-lg border border-border-soft p-3 text-xs text-muted">
             <strong>{review.state === 'waiting' ? 'Waiting for market' : review.preview.executable ? 'Schwab preview received' : 'Schwab preview received · placement blocked'}</strong>
-            <p className="mt-1">{review.state === 'waiting' ? 'Request a fresh preview and confirm when the regular session opens. Waiting does not queue an order.' : expired(review) ? 'Preview expired. Request a new preview.' : `Preview is valid for up to ${review.order.orderType === 'MARKET' ? '60 seconds' : '10 minutes'}. Confirming places this live order.`}</p>
+            <p className="mt-1">{review.state === 'waiting' ? 'Request a fresh preview and confirm when the regular session opens. Waiting does not queue an order.' : expired(review) ? 'Preview expired. Request a new preview.' : `Preview expires in ${previewTimeLeft(review, now)}. Confirming places this live order.`}</p>
             <BrokerPreviewDetails preview={review.preview} />
           </div>}
           {review.orderId && <div className="rounded-lg border border-border-soft p-3"><strong className="text-pos">Accepted by Schwab</strong><p className="mt-1 text-xs">Order #{review.orderId} · {review.status}. Acceptance does not mean filled.</p><Button onClick={() => void checkStatus(review)} disabled={busy || !tradingUnlocked}>Check order status</Button></div>}
@@ -333,7 +340,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
               <td className="px-3 py-2 text-xs">
                 {row.state === 'edit' && 'Ready to preview'}
                 {(row.state === 'previewing' || row.state === 'submitting') && <span className="flex items-center gap-1"><LoaderCircle size={12} className="animate-spin" />{row.state === 'previewing' ? 'Previewing…' : 'Submitting…'}</span>}
-                <PreviewResultLabel row={row} expired={expired(row)} />
+                <PreviewResultLabel row={row} now={now} />
                 {row.state === 'accepted' && <><span className="text-pos">{row.status} · #{row.orderId}</span><button className="ml-2 text-brand" disabled={busy || !tradingUnlocked} onClick={() => void checkStatus(row)}>Check status</button></>}
                 {row.state === 'not_attempted' && 'Not attempted'}
                 {row.error && <p className={`mt-1 ${row.state === 'waiting' ? 'text-brand' : 'text-neg'}`}>{row.error}</p>}

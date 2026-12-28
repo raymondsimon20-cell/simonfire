@@ -18,7 +18,7 @@ export interface EquityReview {
   referencePrice: number
   marketBudget?: number
   state: 'edit' | 'previewing' | 'ready' | 'waiting' | 'submitting' | 'accepted' | 'failed' | 'not_attempted'
-  preview?: { data: unknown; checkedAt: number; fingerprint: string; executable: boolean; issues: string[]; waitingForMarket?: boolean; estimatedSpend?: number | null }
+  preview?: { data: unknown; checkedAt: number; fingerprint: string; executable: boolean; issues: string[]; waitingForMarket?: boolean; estimatedSpend?: number | null; quoteAgeSeconds?: number | null; quoteSymbol?: string | null }
   attempted?: boolean
   orderId?: string
   status?: string
@@ -85,6 +85,11 @@ export const equityEstimate = (review: EquityReview) => review.order.orderLegCol
 export const equitySpend = (review: EquityReview) => review.order.orderType === 'MARKET' ? Number(review.marketBudget) : equityEstimate(review)
 export const equityFingerprint = (review: EquityReview) => JSON.stringify([review.accountId, review.planKey, review.requestId, review.order, review.marketBudget])
 export const equityPreviewLife = (review: EquityReview) => review.order.orderType === 'MARKET' ? 60_000 : 600_000
+export function equityPreviewSecondsRemaining(review: EquityReview, now: number): number {
+  const checkedAt = review.preview?.checkedAt
+  if (checkedAt == null || !Number.isFinite(checkedAt) || !Number.isFinite(now) || now < checkedAt) return 0
+  return Math.max(0, Math.ceil((equityPreviewLife(review) - (now - checkedAt)) / 1000))
+}
 
 export function equityReviewIssue(review: EquityReview, context: EquityReviewContext, totalSpend = equitySpend(review)): string | undefined {
   if (review.accountId !== context.accountId || review.planKey !== context.planKey) return 'The account or plan changed. Open a new review.'
@@ -119,7 +124,7 @@ export function equityConfirmationIssue(review: EquityReview, context: EquityRev
 
 interface EquityResult {
   ok: boolean; preview?: unknown; error?: unknown; orderId?: string; status?: string
-  preflight?: { executable: boolean; issues: string[]; waitingForMarket?: boolean; estimatedSpend?: number | null }
+  preflight?: { executable: boolean; issues: string[]; waitingForMarket?: boolean; estimatedSpend?: number | null; quoteAgeSeconds?: number | null; quoteSymbol?: string | null }
 }
 export interface EquityOrderDependencies {
   context: () => EquityReviewContext
@@ -173,7 +178,7 @@ export async function runEquityOrders(input: EquityReview[], phase: 'preview' | 
         const executable = result.preflight?.executable === true
         const issues = result.preflight?.issues ?? ['The server did not verify current balances. Update the Schwab order function before placing orders.']
         const waitingForMarket = !executable && row.order.orderType === 'MARKET' && result.preflight?.waitingForMarket === true
-        row.preview = { data: result.preview ?? {}, checkedAt: requestedAt, fingerprint: equityFingerprint(row), executable, issues, waitingForMarket, estimatedSpend: result.preflight?.estimatedSpend }
+        row.preview = { data: result.preview ?? {}, checkedAt: requestedAt, fingerprint: equityFingerprint(row), executable, issues, waitingForMarket, estimatedSpend: result.preflight?.estimatedSpend, quoteAgeSeconds: result.preflight?.quoteAgeSeconds, quoteSymbol: result.preflight?.quoteSymbol }
         row.state = executable ? 'ready' : waitingForMarket ? 'waiting' : 'failed'
         if (!executable) { row.error = issues.join(' '); stopped = !waitingForMarket }
       }

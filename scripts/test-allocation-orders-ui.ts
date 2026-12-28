@@ -29,7 +29,7 @@ const overrides = {
   '../lib/api': { schwabLoginUrl: '/.netlify/functions/schwab-login', schwabPreviewOrder: noBroker, schwabPlaceOrder: noBroker, schwabOrderStatus: noBroker },
   '../lib/equity-order-review': equity, '../lib/schwab-trading': trading,
   '../lib/buckets': { BUCKET_COLOR: { Growth: '#34d17d' } },
-  '../lib/trading-session': { loadTradingSession: async () => ({ configured: true, unlocked: false }) },
+  '../lib/trading-session': { loadTradingSession: async () => ({ ok: true, status: { configured: true, unlocked: false } }) },
   './TradingUnlock': { TradingUnlock: () => React.createElement('div', null, 'Unlock trading') },
   './Modal': { Modal: ({ open, title, children, footer }: any) => open ? React.createElement('section', { 'aria-label': title }, children, footer) : null },
 }
@@ -43,7 +43,7 @@ const props = {
     { symbol: 'ONE', name: 'First fixture', bucket: 'Growth', price: 10, shares: 3, spend: 30 },
     { symbol: 'TWO', name: 'Second fixture', bucket: 'Growth', price: 25, shares: 2, spend: 50 },
   ],
-  wholeShares: true, accounts: [{ id: 'selected', name: 'Fixture account', mask: '1234', cash: 100 }],
+  wholeShares: true, onUseWholeShares: () => {}, accounts: [{ id: 'selected', name: 'Fixture account', mask: '1234', cash: 100 }],
   orderAccount: 'selected', setOrderAccount: () => {}, live: true, capacity: null,
 }
 const render = (initialSymbol?: string) => renderToStaticMarkup(React.createElement(component, { ...props, initialSymbol }))
@@ -61,5 +61,13 @@ assert.match(requested, /Trade this plan/)
 assert.match(requested, /Export plan/)
 assert.match(requested, /Copy plan/)
 assert.doesNotMatch(requested, /@ market/)
+const fractionalProps = { ...props, wholeShares: false, onUseWholeShares: () => {}, items: [{ ...props.items[0], shares: 3.125, spend: 31.25 }] }
+const fractional = renderToStaticMarkup(React.createElement(component, fractionalProps))
+assert.match(fractional, /Recalculate whole-share plan/, 'Fractional plans need an action that updates the saved calculator setting')
+assert.match(fractional, /currently sends whole-share limit orders/, 'Explain this app limitation without claiming Schwab cannot trade fractions')
+assert.match(fractional, /3\.125/, 'Opening the queue must preserve the chosen fractional plan')
+assert.doesNotMatch(requested, /Recalculate whole-share plan/, 'Whole-share plans should not show a conversion prompt')
+const fractionalReview = renderToStaticMarkup(React.createElement(component, { ...fractionalProps, initialSymbol: 'ONE' }))
+assert.match(fractionalReview.slice(fractionalReview.indexOf('<section')), /Recalculate whole-share plan/, 'The open review must have the same recovery action')
 assert.equal(brokerCalls, 0, 'Opening initialSymbol must never preview, place, or fetch order status')
 console.log('Allocation order UI contract passed: initialSymbol matching review, correct snapshot fields, disabled unverified preview, planning copy/export, no automatic broker calls.')

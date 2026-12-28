@@ -522,6 +522,7 @@ export default function Allocation() {
         initialSymbol={reviewSymbol}
         items={orderQueue}
         wholeShares={wholeShares}
+        onUseWholeShares={() => setWholeShares(true)}
         accounts={eligibleOrderAccounts}
         orderAccount={orderAccount}
         setOrderAccount={setOrderAccount}

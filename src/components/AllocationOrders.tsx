@@ -20,6 +20,7 @@ type Batch = { accountId: string; accountName: string; planKey: string; rows: Eq
 type Props = {
   items: PlanItem[]
   wholeShares: boolean
+  onUseWholeShares: () => void
   accounts: { id: string; name: string; mask: string; cash: number; buyingPower?: number }[]
   orderAccount: string
   setOrderAccount: (id: string) => void
@@ -30,7 +31,7 @@ type Props = {
 const itemKey = (item: PlanItem) => item.symbol + item.bucket
 const requestId = () => crypto.randomUUID()
 
-export function AllocationOrders({ items, wholeShares, accounts, orderAccount, setOrderAccount, live, capacity, initialSymbol }: Props) {
+export function AllocationOrders({ items, wholeShares, onUseWholeShares, accounts, orderAccount, setOrderAccount, live, capacity, initialSymbol }: Props) {
   const account = accounts.find(row => row.id === orderAccount)
   const accountName = account ? `${account.name}${account.name.includes(account.mask) ? '' : ` ····${account.mask}`}` : 'No account selected'
   // Include actual plan inputs, not array identity, so a changed calculator or
@@ -188,6 +189,18 @@ export function AllocationOrders({ items, wholeShares, accounts, orderAccount, s
   const fundingNote = capacity
     ? `Account spending limit: ${usd(capacity.maxOrderSpend)} · ${capacity.basis}. Fresh Schwab balances are checked again before every order.`
     : 'The account planning limit is unavailable. Schwab previews remain available; placement requires verified current broker balances.'
+  const useWholeShares = () => {
+    if (busyRef.current || wholeShares) return
+    setReview(null); setBatch(null); setSelected(new Set())
+    onUseWholeShares()
+    setNotice('Recalculated using whole shares. Review the updated quantities and unassigned dollars before requesting a preview.')
+  }
+  const shareModeNotice = !wholeShares && <section aria-label="Fractional-share plan" className="rounded-lg border border-brand/30 bg-brand/5 p-3 text-xs text-muted">
+    <strong className="text-ink">Fractional shares selected</strong>
+    <p className="mt-1">This app currently sends whole-share limit orders. Keep fractional amounts for planning, or recalculate the plan for in-app order review.</p>
+    <div className="mt-3 flex flex-wrap items-center gap-3"><Button onClick={useWholeShares} disabled={busy}>Recalculate whole-share plan</Button><a href="https://www.schwab.com/fractional-shares" target="_blank" rel="noreferrer" className="font-medium text-brand">Fractional trading at Schwab ↗</a></div>
+    <p className="mt-2 text-faint">Recalculating rounds quantities down, checks the budget again, and saves Whole as your calculator setting. It does not submit orders.</p>
+  </section>
 
   return (
     <div className="mt-4 card p-5">
@@ -214,9 +227,9 @@ export function AllocationOrders({ items, wholeShares, accounts, orderAccount, s
         {trading.orderPlacementEnabled === false && <div><p>Live trading is turned off for this deployment. You can preview orders after unlocking, or copy and export your plan.</p><details className="mt-1 text-faint"><summary className="cursor-pointer">Enable live trading</summary>Set <code>SCHWAB_ORDER_PLACEMENT_ENABLED=true</code> in Netlify after configuring the private trading key, then redeploy.</details></div>}
         {trading.orderPlacementEnabled === null && <p>Server trading capability could not be verified. Confirmation is disabled. Update the deployed Schwab status function if needed, then <button className="font-semibold text-brand" onClick={() => void refreshTrading()} disabled={busy}>check connection again</button>.</p>}
         {!live && <p>Planning only. Load a live Schwab sync before requesting a preview.</p>}
-        {!wholeShares && <p>Choose whole shares in the calculator before requesting a preview.</p>}
         <p>{fundingNote}</p>
       </div>
+      {shareModeNotice}
       {notice && <p role="status" className="mb-3 text-xs text-muted">{notice}</p>}
       {items.length > 0 && <div className="mb-3 flex flex-wrap items-center gap-3 text-xs">
         <label className="flex items-center gap-2 text-muted"><input type="checkbox" checked={eligibleItems.length > 0 && eligibleItems.slice(0, 40).every(item => selected.has(itemKey(item)))} onChange={selectAll} disabled={busy} /> Select {eligibleItems.length > 40 ? 'first 40' : 'all'}</label>
@@ -245,13 +258,14 @@ export function AllocationOrders({ items, wholeShares, accounts, orderAccount, s
         </Button>}
       </>}>
         {review && <div className="space-y-4 text-sm">
+          {shareModeNotice}
           {!tradingUnlocked && <TradingUnlock onChange={() => void refreshTrading()} />}
           <div className="space-y-3 rounded-xl border border-border-soft bg-surface-2/50 p-4">
             <div className="flex justify-between gap-3"><span className="text-muted">Account</span><span>{review.accountId === orderAccount ? accountName : review.accountId}</span></div>
             <div className="flex justify-between"><span className="text-muted">Buy</span><strong>{review.order.orderLegCollection[0].quantity} {review.order.orderLegCollection[0].instrument.symbol}</strong></div>
             <label className="flex items-center justify-between gap-3"><span className="text-muted">Limit price ($)</span><input aria-label="Limit price" type="number" min="0.01" max="1000000" step="0.01" value={review.order.price} disabled={busy || review.attempted} onChange={event => setReview(editEquityLimit(review, event.target.value, requestId()))} className="num w-28 rounded-lg border border-border bg-surface px-2 py-1 text-right" /></label>
             <div className="flex justify-between"><span className="text-muted">Maximum purchase</span><strong className="num">{Number.isFinite(equitySpend(review)) ? usd(equitySpend(review)) : 'Enter a valid price'}</strong></div>
-            <p className="text-xs text-faint">Day · Regular session · Whole shares. Changing the limit price requires a new preview.</p>
+            <p className="text-xs text-faint">Day · Regular session · {wholeShares ? 'Whole shares' : 'Fractional planning quantity'}. Changing the limit price requires a new preview.</p>
           </div>
           {capacity && Number.isFinite(equitySpend(review)) && <p className="text-xs text-muted">Projected equity: {pct((1 - capacity.projectedUsage(equitySpend(review))) * 100)} · Minimum 50% for margin accounts.</p>}
           {(singlePreviewIssue || (singleHasPreview && singleConfirmIssue && !review.attempted)) && <p role="alert" className="text-xs text-neg">{singlePreviewIssue || singleConfirmIssue}</p>}
@@ -272,6 +286,7 @@ export function AllocationOrders({ items, wholeShares, accounts, orderAccount, s
         </Button>}
       </>}>
         {batch && <div className="space-y-4 text-sm">
+          {shareModeNotice}
           {!tradingUnlocked && <TradingUnlock onChange={() => void refreshTrading()} />}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3"><SummaryMetric label="Account" value={batch.accountName} /><SummaryMetric label="Orders" value={String(batch.rows.length)} /><SummaryMetric label="Maximum purchase" value={Number.isFinite(batchSpend) ? usd(batchSpend) : 'Invalid limit'} /></div>
           <p className="text-xs text-muted">{fundingNote}</p>

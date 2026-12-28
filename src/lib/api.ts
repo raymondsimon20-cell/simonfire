@@ -246,6 +246,8 @@ export interface SchwabOrderResult {
   error?: unknown
   preview?: unknown
   preflight?: {
+    waitingForMarket?: boolean
+    estimatedSpend?: number | null
     modeledRisk?: OrderModeledRisk | null
     executable: boolean
     checkedAt: number

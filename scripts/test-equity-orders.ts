@@ -23,6 +23,7 @@ function fixture(enabled = true) {
   let previewBody: unknown = { estimatedCommission: 0, orderValidationResult: { rejects: [] } }
   let quote: Record<string, unknown> = { bidPrice: 9.99, askPrice: 10, quoteTime: now }
   let realtime = true, sessionOpen = true
+  let marketWindow: { start: number; end: number } | undefined
   const submittedOrders: unknown[] = []
   const deps: OrderDependencies = {
     appUrl: 'https://example.test', placementEnabled: enabled,
@@ -41,7 +42,7 @@ function fixture(enabled = true) {
       assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fixture-token')
       const path = String(url)
       if (path.includes('/quotes?')) return Response.json({ SYNTH: { realtime, quote } })
-      if (path.includes('/markets/equity?')) return Response.json({ equity: { EQ: { date: new URL(path).searchParams.get('date'), isOpen: sessionOpen, sessionHours: { regularMarket: [{ start: new Date(now - 1000).toISOString(), end: new Date(now + 1000).toISOString() }] } } } })
+      if (path.includes('/markets/equity?')) return Response.json({ equity: { EQ: { date: new URL(path).searchParams.get('date'), isOpen: sessionOpen, sessionHours: { regularMarket: [{ start: new Date(marketWindow?.start ?? now - 1000).toISOString(), end: new Date(marketWindow?.end ?? now + 1000).toISOString() }] } } } })
       if (/\/accounts\/hash-[^/?]+(?:\?fields=positions)?$/.test(path)) {
         if (!available) return new Response(null, { status: 503 })
         return Response.json({ securitiesAccount: { type, currentBalances: balances } })
@@ -66,6 +67,7 @@ function fixture(enabled = true) {
     submittedOrders, setPreview: (value: unknown) => { previewBody = value },
     setQuote: (value: Record<string, unknown>) => { quote = { ...quote, ...value } },
     delayed: () => { realtime = false }, closeSession: () => { sessionOpen = false },
+    setMarketWindow: (start: number, end: number) => { marketWindow = { start, end } },
     setBalances: (value: Record<string, unknown>) => { balances = value }, setType: (value: unknown) => { type = value },
     unavailable: () => { available = false }, advance: (ms: number) => { now += ms },
     lock: () => { authorized = false },
@@ -210,6 +212,36 @@ async function fractionalCases() {
   }
   const marketOrder = { ...order('10.00', .125), orderType: 'MARKET', price: undefined }
   const changes = { order: marketOrder, marketBudget: 1.32 }
+  const movedInsideReserve = fixture(); movedInsideReserve.setQuote({ askPrice: 10.2 })
+  assert.equal((await movedInsideReserve.call('preview', changes)).body.preflight.executable, true, 'The reviewed 5% reserve absorbs a small ask increase; do not add another 5%')
+  assert.equal((await movedInsideReserve.call('place', changes)).status, 201)
+  for (const [askPrice, allowed] of [[10.56, true], [10.5601, false]] as const) {
+    const boundary = fixture(); boundary.setQuote({ askPrice })
+    assert.equal((await boundary.call('preview', changes)).body.preflight.executable, allowed, 'The live ask must fit the existing reserve exactly')
+  }
+  const beforeOpen = fixture()
+  const opening = beforeOpen.deps.now() + 600_000
+  beforeOpen.setMarketWindow(opening, opening + 6.5 * 3_600_000)
+  const waiting = await beforeOpen.call('preview', changes)
+  assert.equal(waiting.body.preflight.executable, false)
+  assert.equal(waiting.body.preflight.waitingForMarket, true, 'A verified closed regular session is a waiting condition')
+  assert.equal(waiting.body.preflight.marketOpensAt, opening)
+  assert.match(waiting.body.preflight.issues.join(' '), /opens .*EST|opens .*EDT/)
+  assert.equal((await beforeOpen.call('place', changes)).status, 409)
+  assert.equal(beforeOpen.submissions, 0)
+  const rejectedBeforeOpen = fixture(); rejectedBeforeOpen.setMarketWindow(opening, opening + 6.5 * 3_600_000)
+  rejectedBeforeOpen.setPreview({ orderValidationResult: { rejects: ['Not eligible'] } })
+  assert.equal((await rejectedBeforeOpen.call('preview', changes)).body.preflight.waitingForMarket, false, 'A broker refusal remains a failure when the market is closed')
+  const pastClose = fixture(); pastClose.setMarketWindow(pastClose.deps.now() - 7 * 3_600_000, pastClose.deps.now() - 1)
+  assert.equal((await pastClose.call('preview', changes)).body.preflight.waitingForMarket, true)
+  const lowCapacityBeforeOpen = fixture(); lowCapacityBeforeOpen.setMarketWindow(opening, opening + 6.5 * 3_600_000)
+  lowCapacityBeforeOpen.setBalances({ cashBalance: 100, marginBalance: -400, liquidationValue: 600, buyingPower: 1 })
+  assert.equal((await lowCapacityBeforeOpen.call('preview', changes)).body.preflight.waitingForMarket, false, 'Account-capacity failures cannot be disguised as waiting')
+  const unknownHours = fixture(), read = unknownHours.deps.fetch
+  unknownHours.deps.fetch = async (url, init) => String(url).includes('/markets/equity?') ? Response.json({ equity: { EQ: { date: '1900-01-01', isOpen: true } } }) : read(url, init)
+  const unknown = await unknownHours.call('preview', changes)
+  assert.equal(unknown.body.preflight.executable, false)
+  assert.equal(unknown.body.preflight.waitingForMarket, false, 'Unverified hours cannot be treated as a known market wait')
   const nativeMarket = fixture(); nativeMarket.setPreview({ orderStrategy: { ...projected, orderType: 'MARKET', quantity: .125, price: undefined, orderLegs: [{ ...projected.orderLegs[0], quantity: .125 }] } })
   assert.equal((await nativeMarket.call('preview', changes)).body.preflight.executable, true)
   assert.equal((await nativeMarket.call('place', changes)).status, 201)
@@ -373,6 +405,21 @@ async function clientGates() {
   const changedType = editEquityOrderType(fraction, 'MARKET', 'new-id')
   assert.equal(changedType.preview, undefined); assert.equal(changedType.order.price, undefined)
   assert.equal(changedType.marketBudget, 32.82)
+  reset()
+  const marketWaitingDeps: EquityOrderDependencies = { ...deps, preview: async (accountId, id, order, budget) => {
+    sent.push({ phase: 'preview', accountId, requestId: id, price: order.price, quantity: order.orderLegCollection[0].quantity, marketBudget: budget })
+    return { ok: true, preview: { orderValidationResult: {} }, preflight: order.orderType === 'MARKET'
+      ? { executable: false, waitingForMarket: true, estimatedSpend: 1.27, issues: ['The regular market session opens at 9:30 AM EST. Request a fresh preview then.'] }
+      : { executable: true, issues: [] } }
+  } }
+  const waitingBatch = await runEquityOrders([make('LIMIT'), make('FIRST', .125), make('SECOND', .125)], 'preview', marketWaitingDeps)
+  assert.deepEqual(waitingBatch.map(row => row.state), ['ready', 'waiting', 'waiting'])
+  assert.equal(sent.length, 3, 'Closed-market previews do not hide the remaining rows; true failures still stop the batch')
+  assert.equal(waitingBatch[1].preview?.estimatedSpend, 1.27)
+  reset(); await place(waitingBatch); assert.equal(sent.length, 0, 'No member of a batch can submit while another is waiting')
+  const reopened = await ready(waitingBatch)
+  assert.deepEqual(reopened.map(row => row.state), ['ready', 'ready', 'ready'], 'A deliberate fresh preview can clear waiting status')
+  assert.ok(reopened.every(row => !row.preview?.waitingForMarket && !row.error))
   now += 60_000; reset(); await place([small]); assert.equal(sent.length, 0, 'Market previews expire after one minute'); now -= 60_000
   const changedBudget = { ...small, marketBudget: 2 }
   reset(); await place([changedBudget]); assert.equal(sent.length, 0, 'A changed market reserve invalidates preview')

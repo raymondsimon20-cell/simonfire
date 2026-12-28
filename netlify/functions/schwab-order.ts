@@ -110,6 +110,8 @@ async function equityPreflight(deps: OrderDependencies, hash: string, token: str
   let estimatedSpend: number | null = null
   let quoteTime: number | null = null
   let regularSessionEnd: number | null = null
+  let marketOpensAt: number | null = null
+  let marketClosedIssue: string | undefined
   if (!market && !Number.isInteger(leg.quantity) && spend != null && spend < 1) issues.push('Fractional purchases require at least $1. Adjust the plan and preview again.')
   if (market) {
     if (Number.isInteger(leg.quantity) || !validEquityLimit(marketBudget)) issues.push('Use a limit order for whole shares. Fractional market buys require a reviewed spending reserve.')
@@ -128,16 +130,24 @@ async function equityPreflight(deps: OrderDependencies, hash: string, token: str
       if (entry?.realtime !== true || !current || typeof quote?.askPrice !== 'number' || !Number.isFinite(quote.askPrice) || quote.askPrice <= 0 || typeof quote?.bidPrice !== 'number' || !Number.isFinite(quote.bidPrice) || quote.bidPrice <= 0 || quote.askPrice < quote.bidPrice) throw new Error('quote unavailable')
       estimatedSpend = quote.askPrice * leg.quantity
       if (estimatedSpend < 1) issues.push('Schwab fractional purchases require at least $1 at the current ask. Adjust the plan and preview again.')
-      if (spend != null && estimatedSpend * 1.05 > spend + .000001) issues.push('The live ask plus 5% exceeds your reviewed market reserve. Sync and review an updated plan.')
+      // The reviewed reserve already includes 5%. Let price movement consume
+      // that buffer instead of requiring a second buffer at the current ask.
+      if (spend != null && estimatedSpend > spend + .000001) issues.push(`The live ask estimate of $${estimatedSpend.toFixed(2)} exceeds your reviewed $${spend.toFixed(2)} market reserve. Sync and review an updated plan.`)
       const hours = (await hoursResponse.json()).equity
-      const regularOpen = hours && Object.values(hours).some((value: any) => value?.date === date && value.isOpen === true && Array.isArray(value.sessionHours?.regularMarket)
-        && value.sessionHours.regularMarket.some((session: any) => {
-          const start = Date.parse(session.start), end = Date.parse(session.end)
-          const open = Number.isFinite(start) && Number.isFinite(end) && deps.now() >= start && deps.now() < end
-          if (open) regularSessionEnd = end
-          return open
-        }))
-      if (!regularOpen) issues.push('Fractional market purchases are available during the regular market session. Preview again when the market is open.')
+      const entries = hours && typeof hours === 'object' ? Object.values(hours).filter((value: any) => value?.date === date && typeof value.isOpen === 'boolean') as any[] : []
+      if (!entries.length) throw new Error('market hours unavailable')
+      const sessions = entries.filter(value => value.isOpen).flatMap(value => Array.isArray(value.sessionHours?.regularMarket) ? value.sessionHours.regularMarket : [])
+        .map((session: any) => ({ start: Date.parse(session.start), end: Date.parse(session.end) }))
+        .filter(session => Number.isFinite(session.start) && Number.isFinite(session.end) && session.start < session.end)
+      if (entries.some(value => value.isOpen) && !sessions.length) throw new Error('regular sessions unavailable')
+      const regularOpen = sessions.find(session => deps.now() >= session.start && deps.now() < session.end)
+      regularSessionEnd = regularOpen?.end ?? null
+      marketOpensAt = sessions.filter(session => session.start > deps.now()).sort((a, b) => a.start - b.start)[0]?.start ?? null
+      if (!regularOpen) {
+        const opening = marketOpensAt == null ? null : new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(marketOpensAt)
+        marketClosedIssue = opening ? `The regular market session opens ${opening}. Request a fresh preview then.` : 'The regular market session is closed. Request a fresh preview during the next regular session.'
+        issues.push(marketClosedIssue)
+      }
     } catch { issues.push('A fresh real-time ask and regular-session hours could not be verified. Market purchases are unavailable until refreshed.') }
   }
   try {
@@ -154,7 +164,7 @@ async function equityPreflight(deps: OrderDependencies, hash: string, token: str
   } catch { issues.push('Fresh balances for the selected Schwab account are unavailable. No order can be placed.') }
   if (market && (deps.now() < startedAt || deps.now() - startedAt > 60_000 || quoteTime == null || deps.now() - quoteTime > 60_000)) issues.push('Market evidence expired. Preview again.')
   if (market && regularSessionEnd != null && deps.now() >= regularSessionEnd) issues.push('The regular market session ended. Preview again when the market is open.')
-  return { executable: issues.length === 0 && maxOrderSpend != null && spend != null, checkedAt: deps.now(), spend, maxOrderSpend, estimatedSpend, quoteTime, issues }
+  return { executable: issues.length === 0 && maxOrderSpend != null && spend != null, waitingForMarket: marketClosedIssue != null && issues.length === 1, marketOpensAt, checkedAt: deps.now(), spend, maxOrderSpend, estimatedSpend, quoteTime, issues }
 }
 
 // A successful HTTP response can still contain a refusal. A matching accepted
@@ -246,7 +256,9 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
         if (!res.ok) return json({ ok: false, error: await schwabError(res) }, res.status)
         const text = await res.text()
         const preview = text ? (() => { try { return JSON.parse(text) } catch { return { message: text } } })() : {}
-        preflight.issues.push(...brokerPreviewIssues(preview, !isOption && !Number.isInteger(order.orderLegCollection[0].quantity), order))
+        const brokerIssues = brokerPreviewIssues(preview, !isOption && !Number.isInteger(order.orderLegCollection[0].quantity), order)
+        preflight.issues.push(...brokerIssues)
+        if ('waitingForMarket' in preflight && brokerIssues.length) preflight.waitingForMarket = false
         preflight.executable = preflight.executable && preflight.issues.length === 0
         await orderStore.setJSON(`previews/${body.requestId}`, { digest, previewedAt: deps.now(), optionExecutable: isOption && preflight.executable === true, equityExecutable: !isOption && preflight.executable === true })
         return json({ ok: true, preview, preflight })

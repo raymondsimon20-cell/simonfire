@@ -17,8 +17,8 @@ export interface EquityReview {
   order: EquityBuyOrder
   referencePrice: number
   marketBudget?: number
-  state: 'edit' | 'previewing' | 'ready' | 'submitting' | 'accepted' | 'failed' | 'not_attempted'
-  preview?: { data: unknown; checkedAt: number; fingerprint: string; executable: boolean; issues: string[] }
+  state: 'edit' | 'previewing' | 'ready' | 'waiting' | 'submitting' | 'accepted' | 'failed' | 'not_attempted'
+  preview?: { data: unknown; checkedAt: number; fingerprint: string; executable: boolean; issues: string[]; waitingForMarket?: boolean; estimatedSpend?: number | null }
   attempted?: boolean
   orderId?: string
   status?: string
@@ -119,7 +119,7 @@ export function equityConfirmationIssue(review: EquityReview, context: EquityRev
 
 interface EquityResult {
   ok: boolean; preview?: unknown; error?: unknown; orderId?: string; status?: string
-  preflight?: { executable: boolean; issues: string[] }
+  preflight?: { executable: boolean; issues: string[]; waitingForMarket?: boolean; estimatedSpend?: number | null }
 }
 export interface EquityOrderDependencies {
   context: () => EquityReviewContext
@@ -172,9 +172,10 @@ export async function runEquityOrders(input: EquityReview[], phase: 'preview' | 
         if (!result.ok) throw new Error(equityOrderError(result.error))
         const executable = result.preflight?.executable === true
         const issues = result.preflight?.issues ?? ['The server did not verify current balances. Update the Schwab order function before placing orders.']
-        row.preview = { data: result.preview ?? {}, checkedAt: requestedAt, fingerprint: equityFingerprint(row), executable, issues }
-        row.state = executable ? 'ready' : 'failed'
-        if (!executable) { row.error = issues.join(' '); stopped = true }
+        const waitingForMarket = !executable && row.order.orderType === 'MARKET' && result.preflight?.waitingForMarket === true
+        row.preview = { data: result.preview ?? {}, checkedAt: requestedAt, fingerprint: equityFingerprint(row), executable, issues, waitingForMarket, estimatedSpend: result.preflight?.estimatedSpend }
+        row.state = executable ? 'ready' : waitingForMarket ? 'waiting' : 'failed'
+        if (!executable) { row.error = issues.join(' '); stopped = !waitingForMarket }
       }
     } catch (error) {
       row.state = 'failed'; row.error = error instanceof Error ? error.message : equityOrderError(error); stopped = true

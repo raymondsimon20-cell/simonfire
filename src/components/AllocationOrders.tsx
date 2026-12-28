@@ -41,7 +41,15 @@ function OrderType({ row, disabled, onChange }: { row: EquityReview; disabled: b
 }
 
 function MarketNote({ row }: { row: EquityReview }) {
-  return <p className="text-xs text-muted">Market orders have no price cap. Planning reserve: <strong>{usd(equitySpend(row))}</strong> (estimate + 5%). Final cost can be higher. Regular market hours only · preview expires after 60 seconds.</p>
+  const liveEstimate = row.preview?.estimatedSpend
+  return <p className="text-xs text-muted">Market orders have no price cap. Planning reserve: <strong>{usd(equitySpend(row))}</strong> (estimate + 5%). Final cost can be higher. {typeof liveEstimate === 'number' && Number.isFinite(liveEstimate) && <>Live ask estimate: <strong>{usd(liveEstimate)}</strong>. </>}Regular market hours only · preview expires after 60 seconds.</p>
+}
+
+export function PreviewResultLabel({ row, expired }: { row: EquityReview; expired: boolean }) {
+  if (row.state === 'waiting') return <span role="status" className="text-brand">Waiting for market</span>
+  if (row.state === 'ready') return <span>{expired ? 'Preview expired' : 'Preview received'}</span>
+  if (row.state === 'failed') return <span className="text-neg">Failed</span>
+  return null
 }
 
 export function BrokerPreviewDetails({ preview }: { preview: NonNullable<EquityReview['preview']> }) {
@@ -203,6 +211,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
   const batchPreviewIssue = batch?.rows.map(row => equityReviewIssue(row, context, batchSpend)).find(Boolean)
   const batchConfirmIssue = batch?.rows.map(row => equityConfirmationIssue(row, context, now, batchSpend)).find(Boolean)
   const batchHasPreviews = !!batch?.rows.length && batch.rows.every(row => row.preview !== undefined)
+  const batchWaiting = !!batch?.rows.some(row => row.state === 'waiting') && !batch.rows.some(row => row.state === 'failed')
   const singleHasPreview = review?.preview !== undefined
   const expired = (row: EquityReview) => !!row.preview && (now < row.preview.checkedAt || now - row.preview.checkedAt >= equityPreviewLife(row))
   const needsNewPreview = !!review && (!singleHasPreview || !review.preview?.executable || expired(review) || review.preview?.fingerprint !== equityFingerprint(review))
@@ -291,14 +300,14 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
             <p className="text-xs text-faint">Day · Regular session · {Number.isInteger(review.order.orderLegCollection[0].quantity) ? 'Whole shares' : 'Fractional shares'}. Changes require a new preview.</p>
           </div>
           {capacity && Number.isFinite(equitySpend(review)) && <p className="text-xs text-muted">{review.order.orderType === 'MARKET' ? 'Estimated equity with reserve:' : 'Projected equity:'} {pct((1 - capacity.projectedUsage(equitySpend(review))) * 100)} · Minimum 50% for margin accounts.</p>}
-          {(singlePreviewIssue || (singleHasPreview && singleConfirmIssue && !review.attempted)) && <p role="alert" className="text-xs text-neg">{singlePreviewIssue || singleConfirmIssue}</p>}
+          {(singlePreviewIssue || (singleHasPreview && singleConfirmIssue && !review.attempted)) && <p role={review.state === 'waiting' ? 'status' : 'alert'} className={`text-xs ${review.state === 'waiting' ? 'text-brand' : 'text-neg'}`}>{singlePreviewIssue || singleConfirmIssue}</p>}
           {review.preview && <div className="rounded-lg border border-border-soft p-3 text-xs text-muted">
-            <strong>{review.preview.executable ? 'Schwab preview received' : 'Schwab preview received · placement blocked'}</strong>
-            <p className="mt-1">{expired(review) ? 'Preview expired. Request a new preview.' : `Preview is valid for up to ${review.order.orderType === 'MARKET' ? '60 seconds' : '10 minutes'}. Confirming places this live order.`}</p>
+            <strong>{review.state === 'waiting' ? 'Waiting for market' : review.preview.executable ? 'Schwab preview received' : 'Schwab preview received · placement blocked'}</strong>
+            <p className="mt-1">{review.state === 'waiting' ? 'Request a fresh preview and confirm when the regular session opens. Waiting does not queue an order.' : expired(review) ? 'Preview expired. Request a new preview.' : `Preview is valid for up to ${review.order.orderType === 'MARKET' ? '60 seconds' : '10 minutes'}. Confirming places this live order.`}</p>
             <BrokerPreviewDetails preview={review.preview} />
           </div>}
           {review.orderId && <div className="rounded-lg border border-border-soft p-3"><strong className="text-pos">Accepted by Schwab</strong><p className="mt-1 text-xs">Order #{review.orderId} · {review.status}. Acceptance does not mean filled.</p><Button onClick={() => void checkStatus(review)} disabled={busy || !tradingUnlocked}>Check order status</Button></div>}
-          {review.error && <p role="alert" className="text-xs text-neg">{review.error}</p>}
+          {review.error && review.state !== 'waiting' && <p role="alert" className="text-xs text-neg">{review.error}</p>}
         </div>}
       </Modal>
 
@@ -313,7 +322,8 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
           {!tradingUnlocked && <TradingUnlock onChange={() => void refreshTrading()} />}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3"><SummaryMetric label="Account" value={batch.accountName} /><SummaryMetric label="Orders" value={String(batch.rows.length)} /><SummaryMetric label={batch.rows.some(row => row.order.orderType === 'MARKET') ? 'Spend incl. market reserves' : 'Maximum purchase'} value={Number.isFinite(batchSpend) ? usd(batchSpend) : 'Invalid limit'} /></div>
           <p className="text-xs text-muted">{fundingNote}</p>
-          {(batchPreviewIssue || (batchHasPreviews && batchConfirmIssue && batch.stage !== 'complete')) && <p role="alert" className="text-xs text-neg">{batchPreviewIssue || batchConfirmIssue}</p>}
+          {(batchPreviewIssue || (batchHasPreviews && batchConfirmIssue && batch.stage !== 'complete')) && <p role={batchWaiting ? 'status' : 'alert'} className={`text-xs ${batchWaiting ? 'text-brand' : 'text-neg'}`}>{batchPreviewIssue || batchConfirmIssue}</p>}
+          {batch.rows.some(row => row.state === 'waiting') && <p className="text-xs text-muted">Waiting does not queue orders. Request fresh previews and confirm when the regular session opens.</p>}
           <div className="max-h-[48vh] overflow-auto rounded-xl border border-border-soft"><table className="w-full min-w-[560px] text-sm">
             <thead><tr className="text-left text-xs text-muted"><th className="px-3 py-2">Buy</th><th className="px-3 py-2">Shares</th><th className="px-3 py-2">Order / price</th><th className="px-3 py-2">Spend / reserve</th><th className="px-3 py-2">Result</th></tr></thead>
             <tbody>{batch.rows.map(row => <tr key={row.key} className="border-t border-border-soft">
@@ -323,11 +333,10 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
               <td className="px-3 py-2 text-xs">
                 {row.state === 'edit' && 'Ready to preview'}
                 {(row.state === 'previewing' || row.state === 'submitting') && <span className="flex items-center gap-1"><LoaderCircle size={12} className="animate-spin" />{row.state === 'previewing' ? 'Previewing…' : 'Submitting…'}</span>}
-                {row.state === 'ready' && (expired(row) ? 'Preview expired' : 'Preview received')}
+                <PreviewResultLabel row={row} expired={expired(row)} />
                 {row.state === 'accepted' && <><span className="text-pos">{row.status} · #{row.orderId}</span><button className="ml-2 text-brand" disabled={busy || !tradingUnlocked} onClick={() => void checkStatus(row)}>Check status</button></>}
-                {row.state === 'failed' && <span className="text-neg">Failed</span>}
                 {row.state === 'not_attempted' && 'Not attempted'}
-                {row.error && <p className="mt-1 text-neg">{row.error}</p>}
+                {row.error && <p className={`mt-1 ${row.state === 'waiting' ? 'text-brand' : 'text-neg'}`}>{row.error}</p>}
                 {row.preview && <BrokerPreviewDetails preview={row.preview} />}
               </td>
             </tr>)}</tbody>

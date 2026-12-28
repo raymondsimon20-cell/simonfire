@@ -84,6 +84,8 @@ Market buys require an estimated purchase of at least $1, a fresh real-time bid/
 
 The optional **Recalculate whole-share plan** action remains available. It saves the calculator setting, recomputes quantities within the existing budget and limits, clears old reviews and selections, and sends no order.
 
+Preview validation accepts omitted or null rejection lists within a returned validation object. If that object is absent, fractional orders require an explicitly accepted broker projection matching the requested symbol, quantity, side, type, session, duration and limit price. Explicit rejections, rejected order status, empty replies and malformed responses still block confirmation. **Broker preview details** is available in both single-order and batch reviews, including failed rows, so the returned response can be inspected without submitting a trade.
+
 ## Data and persistence
 
 The full portfolio, transactions, statements and review decisions save in IndexedDB, with acknowledgement only after the transaction commits. This avoids the small `localStorage` quota as accounting history grows. Startup loads the saved portfolio before mounting the app. The previous `simonfire.data.v1` copy migrates in full and is removed only after a successful database commit; failed reads or migration do not silently replace a portfolio with sample data. Small display settings and older AI caches still use `localStorage`. Sample data is available without a backend. A production deployment also uses Netlify Blobs for Schwab tokens, shared preferences and transaction overrides, balance history, and rotating backups.

@@ -33,11 +33,12 @@ const overrides = {
   './TradingUnlock': { TradingUnlock: () => React.createElement('div', null, 'Unlock trading') },
   './Modal': { Modal: ({ open, title, children, footer }: any) => open ? React.createElement('section', { 'aria-label': title }, children, footer) : null },
 }
-const component = sourceModule('src/components/AllocationOrders.tsx', {
+const orderModule = sourceModule('src/components/AllocationOrders.tsx', {
   ...overrides,
   './ui': sourceModule('src/components/ui.tsx', overrides),
   './SummaryMetric': sourceModule('src/components/SummaryMetric.tsx', overrides),
-}).AllocationOrders
+})
+const component = orderModule.AllocationOrders
 const props = {
   items: [
     { symbol: 'ONE', name: 'First fixture', bucket: 'Growth', price: 10, shares: 3, spend: 30 },
@@ -83,5 +84,13 @@ assert.match(smallDialog, /Market orders have no price cap/)
 assert.doesNotMatch(smallDialog, /aria-label="Limit price"/)
 assert.doesNotMatch(smallDialog, /Maximum purchase/)
 assert.doesNotMatch(smallDialog, /Confirm &amp; place order/)
+const details = renderToStaticMarkup(React.createElement(orderModule.BrokerPreviewDetails, { preview: {
+  data: { orderValidationResult: { rejects: null, accepts: [] }, orderId: 0 },
+  executable: false, checkedAt: Date.now(), fingerprint: 'fixture', issues: [],
+} }))
+assert.match(details, /<details/)
+assert.match(details, /Broker preview details/)
+assert.match(details, /&quot;rejects&quot;: null/)
+assert.match(details, /A preview does not submit an order/)
 assert.equal(brokerCalls, 0, 'Opening initialSymbol must never preview, place, or fetch order status')
 console.log('Allocation order UI contract passed: initialSymbol matching review, correct snapshot fields, disabled unverified preview, planning copy/export, no automatic broker calls.')

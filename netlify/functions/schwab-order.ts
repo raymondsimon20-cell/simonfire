@@ -157,15 +157,35 @@ async function equityPreflight(deps: OrderDependencies, hash: string, token: str
   return { executable: issues.length === 0 && maxOrderSpend != null && spend != null, checkedAt: deps.now(), spend, maxOrderSpend, estimatedSpend, quoteTime, issues }
 }
 
-// HTTP 200 can contain a broker refusal. Fractional orders also need a recognized
-// validation result before we enable confirmation; a blank body proves nothing.
-function brokerPreviewIssues(preview: any, fractional: boolean): string[] {
+// A successful HTTP response can still contain a refusal. A matching accepted
+// projection can also verify a preview; an empty reply cannot.
+function matchingAcceptedProjection(preview: any, order: any): boolean {
+  const projected = preview?.orderStrategy
+  const legs = projected?.orderLegs ?? projected?.orderLegCollection
+  if (projected?.status !== 'ACCEPTED' || !Array.isArray(legs) || legs.length !== 1) return false
+  const leg = legs[0], expected = order.orderLegCollection[0]
+  const numericMatch = (actual: unknown, wanted: number) => (typeof actual === 'number' || (typeof actual === 'string' && /^\d+(?:\.\d+)?$/.test(actual))) && Number.isFinite(Number(actual)) && Math.abs(Number(actual) - wanted) < .00000001
+  const symbol = String(leg?.finalSymbol ?? leg?.instrument?.symbol ?? '').trim().toUpperCase().replaceAll('/', '.')
+  return projected.orderType === order.orderType && projected.session === order.session && projected.duration === order.duration
+    && (projected.orderStrategyType == null || projected.orderStrategyType === 'SINGLE')
+    && leg?.instruction === expected.instruction && (leg?.assetType ?? leg?.instrument?.assetType) === expected.instrument.assetType
+    && symbol === expected.instrument.symbol.replaceAll('/', '.') && numericMatch(leg?.quantity, expected.quantity)
+    && (projected.quantity == null || numericMatch(projected.quantity, expected.quantity))
+    && (order.orderType !== 'LIMIT' || numericMatch(projected.price, Number(order.price)))
+}
+
+function brokerPreviewIssues(preview: any, fractional: boolean, order: any): string[] {
   const validation = preview?.orderValidationResult
-  if (fractional && (!validation || !Array.isArray(validation.rejects))) return ['Schwab did not return a recognized fractional-order validation. Review this order directly with Schwab.']
+  // The validation object and its lists are optional in Schwab's response model.
+  // An existing validation with no rejects is valid. When validation itself is
+  // omitted, require an explicitly accepted projection matching the order.
+  const hasValidation = validation != null && typeof validation === 'object' && !Array.isArray(validation)
   if (validation?.rejects != null && !Array.isArray(validation.rejects)) return ['Schwab returned an unrecognized order rejection. Review the preview details.']
   const rejects = validation?.rejects ?? []
   if (rejects.length) return rejects.slice(0, 50).map((reject: any) => `Schwab: ${typeof reject === 'string' ? reject : String(reject?.message ?? reject?.description ?? reject?.activityMessage ?? JSON.stringify(reject))}`)
-  if (preview?.error || preview?.errors?.length || preview?.status === 'REJECTED') return ['Schwab rejected the preview. Review the broker details before changing the order.']
+  if (preview?.error || preview?.errors?.length || preview?.status === 'REJECTED' || preview?.orderStrategy?.status === 'REJECTED') return ['Schwab rejected the preview. Review the broker details before changing the order.']
+  if (validation != null && !hasValidation) return ['Schwab returned an unrecognized validation result. Expand Broker preview details.']
+  if (fractional && !hasValidation && !matchingAcceptedProjection(preview, order)) return ['Schwab returned no readable fractional-order validation. Expand Broker preview details to see the response. No order was submitted.']
   return []
 }
 
@@ -226,7 +246,7 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
         if (!res.ok) return json({ ok: false, error: await schwabError(res) }, res.status)
         const text = await res.text()
         const preview = text ? (() => { try { return JSON.parse(text) } catch { return { message: text } } })() : {}
-        preflight.issues.push(...brokerPreviewIssues(preview, !isOption && !Number.isInteger(order.orderLegCollection[0].quantity)))
+        preflight.issues.push(...brokerPreviewIssues(preview, !isOption && !Number.isInteger(order.orderLegCollection[0].quantity), order))
         preflight.executable = preflight.executable && preflight.issues.length === 0
         await orderStore.setJSON(`previews/${body.requestId}`, { digest, previewedAt: deps.now(), optionExecutable: isOption && preflight.executable === true, equityExecutable: !isOption && preflight.executable === true })
         return json({ ok: true, preview, preflight })

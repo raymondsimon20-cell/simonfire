@@ -178,8 +178,41 @@ async function main() {
 }
 
 async function fractionalCases() {
+  const projected = {
+    status: 'ACCEPTED', session: 'NORMAL', duration: 'DAY', orderType: 'LIMIT', price: 10, quantity: 3.125,
+    orderLegs: [{ finalSymbol: 'SYNTH', assetType: 'EQUITY', instruction: 'BUY', quantity: 3.125 }],
+  }
+  for (const validation of [undefined, null]) {
+    const native = fixture(); native.setPreview({ orderValidationResult: validation, orderStrategy: projected })
+    assert.equal((await native.call('preview', { order: order('10.00', 3.125) })).body.preflight.executable, true, 'A matching explicitly accepted broker projection is valid when validation is absent')
+    assert.equal((await native.call('place', { order: order('10.00', 3.125) })).status, 201)
+  }
+  for (const patch of [
+    { status: 'REJECTED' }, { status: 'UNKNOWN' }, { quantity: 3 }, { quantity: null, orderLegs: [] },
+    { price: 10.01 }, { session: 'AM' }, { duration: 'GOOD_TILL_CANCEL' }, { orderType: 'MARKET' },
+    { orderLegs: [{ ...projected.orderLegs[0], quantity: 3 }] },
+    { orderLegs: [{ ...projected.orderLegs[0], finalSymbol: 'OTHER' }] },
+    { orderLegs: [{ ...projected.orderLegs[0], instruction: 'SELL' }] },
+  ]) {
+    const mismatched = fixture(); mismatched.setPreview({ orderStrategy: { ...projected, ...patch } })
+    assert.equal((await mismatched.call('preview', { order: order('10.00', 3.125) })).body.preflight.executable, false, 'A mismatched, rounded or unaccepted projection cannot substitute for validation')
+    assert.equal((await mismatched.call('place', { order: order('10.00', 3.125) })).status, 409)
+    assert.equal(mismatched.submissions, 0)
+  }
+  const echoed = fixture(); echoed.setPreview({ orderStrategy: { ...order('10.00', 3.125), status: 'ACCEPTED' } })
+  assert.equal((await echoed.call('preview', { order: order('10.00', 3.125) })).body.preflight.executable, true, 'Recognize the standard orderLegCollection projection too')
+  for (const validation of [{}, { accepts: [] }, { rejects: null, warns: [] }]) {
+    const native = fixture()
+    native.setPreview({ orderValidationResult: validation })
+    const result = await native.call('preview', { order: order('10.00', 3.125) })
+    assert.equal(result.body.preflight.executable, true, 'An omitted or null rejection list inside a validation result is not a refusal')
+    assert.equal((await native.call('place', { order: order('10.00', 3.125) })).status, 201)
+  }
   const marketOrder = { ...order('10.00', .125), orderType: 'MARKET', price: undefined }
   const changes = { order: marketOrder, marketBudget: 1.32 }
+  const nativeMarket = fixture(); nativeMarket.setPreview({ orderStrategy: { ...projected, orderType: 'MARKET', quantity: .125, price: undefined, orderLegs: [{ ...projected.orderLegs[0], quantity: .125 }] } })
+  assert.equal((await nativeMarket.call('preview', changes)).body.preflight.executable, true)
+  assert.equal((await nativeMarket.call('place', changes)).status, 201)
   const f = fixture()
   const preview = await f.call('preview', changes)
   assert.equal(preview.body.preflight.executable, true)
@@ -222,6 +255,28 @@ async function fractionalCases() {
     assert.equal((await rejected.call('place', changes)).status, 409)
     assert.equal(rejected.submissions, 0)
   }
+  for (const validation of [null, [], true, 'accepted', { rejects: {} }, { rejects: 'No fractional orders' }]) {
+    const malformed = fixture(); malformed.setPreview({ orderValidationResult: validation })
+    assert.equal((await malformed.call('preview', changes)).body.preflight.executable, false, 'Missing and malformed validation still block placement')
+    assert.equal((await malformed.call('place', changes)).status, 409)
+    assert.equal(malformed.submissions, 0)
+  }
+  for (const response of [
+    { error: 'Order ineligible' }, { errors: [{ message: 'Not permitted' }] },
+    { status: 'REJECTED' }, { orderStrategy: { status: 'REJECTED' } },
+  ]) {
+    const rejected = fixture(); rejected.setPreview({ orderValidationResult: { accepts: [] }, ...response })
+    const preview = await rejected.call('preview', changes)
+    assert.equal(preview.body.preflight.executable, false)
+    assert.match(preview.body.preflight.issues.join(' '), /Schwab rejected/, 'Show the broker rejection before any missing-list diagnostic')
+    assert.equal((await rejected.call('place', changes)).status, 409)
+    assert.equal(rejected.submissions, 0)
+  }
+  const refused = fixture(); refused.setPreview({ orderValidationResult: { rejects: [{ activityMessage: 'Fractional limit orders are unavailable for this security' }] } })
+  const refusal = await refused.call('preview', { order: order('10.00', 3.125) })
+  assert.match(refusal.body.preflight.issues.join(' '), /Fractional limit orders are unavailable/)
+  assert.equal((await refused.call('place', { order: order('10.00', 3.125) })).status, 409)
+  assert.equal(refused.submissions, 0)
   const repriced = fixture(); await repriced.call('preview', changes); repriced.setQuote({ askPrice: 11 })
   assert.equal((await repriced.call('place', changes)).body.error, 'equity_preflight_unverified')
   assert.equal(repriced.submissions, 0)

@@ -44,6 +44,13 @@ function MarketNote({ row }: { row: EquityReview }) {
   return <p className="text-xs text-muted">Market orders have no price cap. Planning reserve: <strong>{usd(equitySpend(row))}</strong> (estimate + 5%). Final cost can be higher. Regular market hours only · preview expires after 60 seconds.</p>
 }
 
+export function BrokerPreviewDetails({ preview }: { preview: NonNullable<EquityReview['preview']> }) {
+  return <details className="mt-2 text-xs text-muted"><summary className="cursor-pointer">Broker preview details</summary>
+    <p className="mt-2">This is Schwab’s preview response. A preview does not submit an order.</p>
+    <pre className="mt-2 max-h-64 max-w-full overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(preview.data, null, 2)}</pre>
+  </details>
+}
+
 export function AllocationOrders({ items, wholeShares, onUseWholeShares, accounts, orderAccount, setOrderAccount, live, capacity, initialSymbol }: Props) {
   const account = accounts.find(row => row.id === orderAccount)
   const accountName = account ? `${account.name}${account.name.includes(account.mask) ? '' : ` ····${account.mask}`}` : 'No account selected'
@@ -288,7 +295,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
           {review.preview && <div className="rounded-lg border border-border-soft p-3 text-xs text-muted">
             <strong>{review.preview.executable ? 'Schwab preview received' : 'Schwab preview received · placement blocked'}</strong>
             <p className="mt-1">{expired(review) ? 'Preview expired. Request a new preview.' : `Preview is valid for up to ${review.order.orderType === 'MARKET' ? '60 seconds' : '10 minutes'}. Confirming places this live order.`}</p>
-            <details className="mt-2"><summary className="cursor-pointer">Preview details</summary><pre className="mt-2 overflow-x-auto whitespace-pre-wrap">{JSON.stringify(review.preview.data, null, 2)}</pre></details>
+            <BrokerPreviewDetails preview={review.preview} />
           </div>}
           {review.orderId && <div className="rounded-lg border border-border-soft p-3"><strong className="text-pos">Accepted by Schwab</strong><p className="mt-1 text-xs">Order #{review.orderId} · {review.status}. Acceptance does not mean filled.</p><Button onClick={() => void checkStatus(review)} disabled={busy || !tradingUnlocked}>Check order status</Button></div>}
           {review.error && <p role="alert" className="text-xs text-neg">{review.error}</p>}
@@ -321,6 +328,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
                 {row.state === 'failed' && <span className="text-neg">Failed</span>}
                 {row.state === 'not_attempted' && 'Not attempted'}
                 {row.error && <p className="mt-1 text-neg">{row.error}</p>}
+                {row.preview && <BrokerPreviewDetails preview={row.preview} />}
               </td>
             </tr>)}</tbody>
           </table></div>

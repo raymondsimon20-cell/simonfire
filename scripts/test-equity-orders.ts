@@ -2,7 +2,7 @@
 import { strict as assert } from 'node:assert'
 import { createSchwabOrderHandler, type OrderDependencies } from '../netlify/functions/schwab-order'
 import { createSchwabStatusHandler } from '../netlify/functions/schwab-status'
-import { createEquityReview, editEquityLimit, equityConfirmationIssue, equityReviewIssue, runEquityOrders, schwabEquityCapacity, type EquityOrderDependencies, type EquityReview, type EquityReviewContext } from '../src/lib/equity-order-review'
+import { createEquityReview, editEquityLimit, editEquityOrderType, equityConfirmationIssue, equityReviewIssue, runEquityOrders, schwabEquityCapacity, type EquityOrderDependencies, type EquityReview, type EquityReviewContext } from '../src/lib/equity-order-review'
 import { loadSchwabTradingStatus, schwabTradingLabel } from '../src/lib/schwab-trading'
 
 const order = (price = '10.00', quantity = 2) => ({
@@ -20,6 +20,10 @@ function fixture(enabled = true) {
   let available = true
   let authorized = true
   let tokenCalls = 0
+  let previewBody: unknown = { estimatedCommission: 0, orderValidationResult: { rejects: [] } }
+  let quote: Record<string, unknown> = { bidPrice: 9.99, askPrice: 10, quoteTime: now }
+  let realtime = true, sessionOpen = true
+  const submittedOrders: unknown[] = []
   const deps: OrderDependencies = {
     appUrl: 'https://example.test', placementEnabled: enabled,
     authorize: async () => authorized,
@@ -36,14 +40,17 @@ function fixture(enabled = true) {
     fetch: async (url, init) => {
       assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer fixture-token')
       const path = String(url)
+      if (path.includes('/quotes?')) return Response.json({ SYNTH: { realtime, quote } })
+      if (path.includes('/markets/equity?')) return Response.json({ equity: { EQ: { date: new URL(path).searchParams.get('date'), isOpen: sessionOpen, sessionHours: { regularMarket: [{ start: new Date(now - 1000).toISOString(), end: new Date(now + 1000).toISOString() }] } } } })
       if (/\/accounts\/hash-[^/?]+(?:\?fields=positions)?$/.test(path)) {
         if (!available) return new Response(null, { status: 503 })
         return Response.json({ securitiesAccount: { type, currentBalances: balances } })
       }
-      if (path.endsWith('/previewOrder')) { previews++; return Response.json({ estimatedCommission: 0 }) }
+      if (path.endsWith('/previewOrder')) { previews++; submittedOrders.push(JSON.parse(String(init?.body))); return Response.json(previewBody) }
       assert.ok(path.endsWith('/orders'))
       assert.equal(init?.method, 'POST')
       submissions++
+      submittedOrders.push(JSON.parse(String(init?.body)))
       return new Response(null, { status: 201, headers: { location: 'https://example.test/orders/123' } })
     },
   }
@@ -56,6 +63,9 @@ function fixture(enabled = true) {
     return { status: response.status, body: await response.json() }
   }
   return { call, records, deps, get tokenCalls() { return tokenCalls }, get submissions() { return submissions }, get previews() { return previews },
+    submittedOrders, setPreview: (value: unknown) => { previewBody = value },
+    setQuote: (value: Record<string, unknown>) => { quote = { ...quote, ...value } },
+    delayed: () => { realtime = false }, closeSession: () => { sessionOpen = false },
     setBalances: (value: Record<string, unknown>) => { balances = value }, setType: (value: unknown) => { type = value },
     unavailable: () => { available = false }, advance: (ms: number) => { now += ms },
     lock: () => { authorized = false },
@@ -63,6 +73,12 @@ function fixture(enabled = true) {
 }
 
 async function main() {
+  const fractional = fixture()
+  const fractionalOrder = order('10.00', 3.125)
+  assert.equal((await fractional.call('preview', { order: fractionalOrder })).body.preflight?.executable, true, 'Preserve a fractional limit buy of at least one share')
+  assert.equal((await fractional.call('place', { order: fractionalOrder })).status, 201)
+  assert.equal((fractional.submittedOrders[1] as ReturnType<typeof order>).orderLegCollection[0].quantity, 3.125)
+  await fractionalCases()
   for (const action of ['preview', 'place', 'status']) {
     const locked = fixture(); locked.lock()
     assert.equal((await locked.call(action)).body.error, 'trading_session_required')
@@ -161,6 +177,63 @@ async function main() {
   console.log('Equity order gates passed: current selected-account balances, 50% floor, buying power/SMA/cash, unknown data, exact preview binding/expiry, confirmation, concurrent idempotency; shared single/batch gates, edited prices, account/plan changes, failures and capability status. Fixtures only.')
 }
 
+async function fractionalCases() {
+  const marketOrder = { ...order('10.00', .125), orderType: 'MARKET', price: undefined }
+  const changes = { order: marketOrder, marketBudget: 1.32 }
+  const f = fixture()
+  const preview = await f.call('preview', changes)
+  assert.equal(preview.body.preflight.executable, true)
+  assert.equal(preview.body.preflight.estimatedSpend, 1.25)
+  assert.equal(preview.body.preflight.spend, 1.32)
+  assert.equal((await f.call('place', changes)).status, 201)
+  assert.deepEqual(f.submittedOrders[1], JSON.parse(JSON.stringify(marketOrder)), 'Normalized broker payload must preserve quantity and omit app budget')
+  assert.equal(Object.hasOwn(f.submittedOrders[1] as object, 'marketBudget'), false)
+  for (const quantity of [0, -1, .00001, 1.23456, 10000.0001, NaN, Infinity, '1.25', null]) {
+    const invalid = fixture()
+    assert.equal((await invalid.call('preview', { order: order('10.00', quantity as number) })).body.error, 'invalid_quantity')
+    assert.equal(invalid.previews, 0)
+  }
+  assert.equal((await fixture().call('preview', { order: order('10.00', .5) })).body.error, 'fraction_below_one_requires_market')
+  assert.equal((await fixture().call('preview', { order: order('0.01', 1.25) })).body.preflight.executable, false)
+  for (const value of [undefined, 0, -1, 1.234, '1.32']) {
+    const invalid = fixture()
+    assert.equal((await invalid.call('preview', { ...changes, marketBudget: value })).body.error, 'invalid_market_budget')
+    assert.equal(invalid.previews, 0)
+  }
+  for (const configure of [
+    (x: ReturnType<typeof fixture>) => x.delayed(),
+    (x: ReturnType<typeof fixture>) => x.closeSession(),
+    (x: ReturnType<typeof fixture>) => x.setQuote({ quoteTime: x.deps.now() - 60_001 }),
+    (x: ReturnType<typeof fixture>) => x.setQuote({ quoteTime: x.deps.now() + 1 }),
+    (x: ReturnType<typeof fixture>) => x.setQuote({ askPrice: 11 }),
+    (x: ReturnType<typeof fixture>) => x.setQuote({ askPrice: 0 }),
+    (x: ReturnType<typeof fixture>) => x.setQuote({ bidPrice: 11 }),
+    (x: ReturnType<typeof fixture>) => x.setQuote({ askPrice: 7, bidPrice: 6.99 }),
+    (x: ReturnType<typeof fixture>) => x.setBalances({ cashBalance: 100, marginBalance: -400, liquidationValue: 600, buyingPower: 1.3 }),
+  ]) {
+    const invalid = fixture(); configure(invalid)
+    assert.equal((await invalid.call('preview', changes)).body.preflight.executable, false)
+    assert.equal((await invalid.call('place', changes)).status, 409)
+    assert.equal(invalid.submissions, 0)
+  }
+  for (const body of [{}, { orderValidationResult: { rejects: [{ message: 'Security not eligible for fractional trading' }] } }]) {
+    const rejected = fixture(); rejected.setPreview(body)
+    assert.equal((await rejected.call('preview', changes)).body.preflight.executable, false, 'A 200 preview with rejection or unknown validation cannot authorize fractional placement')
+    assert.equal((await rejected.call('place', changes)).status, 409)
+    assert.equal(rejected.submissions, 0)
+  }
+  const repriced = fixture(); await repriced.call('preview', changes); repriced.setQuote({ askPrice: 11 })
+  assert.equal((await repriced.call('place', changes)).body.error, 'equity_preflight_unverified')
+  assert.equal(repriced.submissions, 0)
+  const rebalanced = fixture(); await rebalanced.call('preview', changes)
+  assert.equal((await rebalanced.call('place', { ...changes, marketBudget: 1.33 })).body.error, 'preview_required')
+  const stale = fixture(); await stale.call('preview', changes); stale.advance(60_000)
+  assert.equal((await stale.call('place', changes)).body.error, 'preview_required')
+  const limits = fixture(); limits.setPreview({ orderValidationResult: { rejects: ['Not eligible'] } })
+  assert.equal((await limits.call('preview', { order: order('10.00', 3.125) })).body.preflight.executable, false)
+  assert.equal((await limits.call('place', { order: order('10.00', 3.125) })).status, 409)
+}
+
 async function clientGates() {
   let now = 1_800_000_000_000
   let context: EquityReviewContext = {
@@ -168,18 +241,18 @@ async function clientGates() {
     capacity: schwabEquityCapacity({ type: 'MARGIN', currentBalances: { cashBalance: 100, marginBalance: -400, liquidationValue: 600, buyingPower: 1000 } }).capacity,
   }
   const make = (key = 'SYNTH', quantity = 2, price = 10) => createEquityReview({ key, symbol: key, accountId: 'selected', planKey: 'original-plan', requestId: key + '-aaaaaaaa-aaaa-aaaa-aaaa', quantity, price })
-  const sent: { phase: string; accountId: string; requestId: string; price: string; quantity: number }[] = []
+  const sent: { phase: string; accountId: string; requestId: string; price?: string; quantity: number; marketBudget?: number }[] = []
   let failPreview = false, failPlace = false, active = true
   let afterPreview: (() => void) | undefined, afterPlace: (() => void) | undefined
   const deps: EquityOrderDependencies = {
     context: () => context, now: () => now, isActive: () => active, onUpdate: () => {},
-    preview: async (accountId, requestId, order) => {
-      sent.push({ phase: 'preview', accountId, requestId, price: order.price, quantity: order.orderLegCollection[0].quantity })
+    preview: async (accountId, requestId, order, marketBudget) => {
+      sent.push({ phase: 'preview', accountId, requestId, price: order.price, quantity: order.orderLegCollection[0].quantity, marketBudget })
       afterPreview?.()
       return { ok: !failPreview, error: 'preview_failed', preview: {}, preflight: { executable: true, issues: [] } }
     },
-    place: async (accountId, requestId, order) => {
-      sent.push({ phase: 'place', accountId, requestId, price: order.price, quantity: order.orderLegCollection[0].quantity })
+    place: async (accountId, requestId, order, marketBudget) => {
+      sent.push({ phase: 'place', accountId, requestId, price: order.price, quantity: order.orderLegCollection[0].quantity, marketBudget })
       afterPlace?.()
       return { ok: !failPlace, error: 'placement_failed', orderId: failPlace ? undefined : '123' }
     },
@@ -199,7 +272,7 @@ async function clientGates() {
     sent.length = 0; await place([single]); assert.equal(sent.length, 0)
   }
   context = { ...context, orderPlacementEnabled: true }
-  for (const patch of [{ accountId: 'other' }, { planKey: 'changed' }, { wholeShares: false }, { live: false }, { connected: null }, { connected: false }, { tradingUnlocked: false }]) {
+  for (const patch of [{ accountId: 'other' }, { planKey: 'changed' }, { live: false }, { connected: null }, { connected: false }, { tradingUnlocked: false }]) {
     const previous = context; context = { ...context, ...patch }; reset()
     await place([single]); assert.equal(sent.length, 0, JSON.stringify(patch))
     await ready([make()]); assert.equal(sent.length, 0, `Preview: ${JSON.stringify(patch)}`)
@@ -235,6 +308,23 @@ async function clientGates() {
   const unknownCapacity = context; context = { ...context, capacity: null }; reset()
   assert.equal((await ready([make()]))[0].state, 'ready', 'Unknown local capacity delegates verification to the authoritative server')
   context = unknownCapacity
+  reset(); context = { ...context, wholeShares: false }
+  const [fraction] = await ready([make('SYNTH', 3.125)])
+  assert.equal(fraction.state, 'ready')
+  assert.equal(fraction.order.orderLegCollection[0].quantity, 3.125)
+  const [small] = await ready([make('SYNTH', .125)])
+  assert.equal(small.order.orderType, 'MARKET'); assert.equal(small.order.price, undefined)
+  assert.equal(small.marketBudget, 1.32); assert.equal(sent.at(-1)?.marketBudget, 1.32)
+  const changedType = editEquityOrderType(fraction, 'MARKET', 'new-id')
+  assert.equal(changedType.preview, undefined); assert.equal(changedType.order.price, undefined)
+  assert.equal(changedType.marketBudget, 32.82)
+  now += 60_000; reset(); await place([small]); assert.equal(sent.length, 0, 'Market previews expire after one minute'); now -= 60_000
+  const changedBudget = { ...small, marketBudget: 2 }
+  reset(); await place([changedBudget]); assert.equal(sent.length, 0, 'A changed market reserve invalidates preview')
+  reset(); await ready([make('SYNTH', .01)]); assert.equal(sent.length, 0, 'Sub-dollar fractional plans cannot preview')
+  const overReserve = make('SYNTH', .9999, 300)
+  reset(); await ready([overReserve]); assert.equal(sent.length, 0, 'Market reserve participates in the account cap')
+  context = { ...context, wholeShares: true }
   reset(); failPreview = true
   const previewFailed = await ready([make('ONE'), make('TWO')])
   assert.equal(sent.length, 1); assert.equal(previewFailed[1].state, 'not_attempted')

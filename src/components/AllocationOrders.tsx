@@ -11,7 +11,7 @@ import { usd, pct } from '../lib/format'
 import { BUCKET_COLOR, type Bucket } from '../lib/buckets'
 import { loadSchwabTradingStatus, schwabTradingLabel, type SchwabTradingStatus } from '../lib/schwab-trading'
 import {
-  createEquityReview, editEquityLimit, equityConfirmationIssue, equityFingerprint, equityOrderError,
+  createEquityReview, editEquityLimit, editEquityOrderType, equityConfirmationIssue, equityEstimate, equityFingerprint, equityOrderError, equityPreviewLife,
   equityReviewIssue, equitySpend, runEquityOrders, type EquityReview, type EquityReviewContext,
 } from '../lib/equity-order-review'
 
@@ -30,6 +30,19 @@ type Props = {
 }
 const itemKey = (item: PlanItem) => item.symbol + item.bucket
 const requestId = () => crypto.randomUUID()
+
+function OrderType({ row, disabled, onChange }: { row: EquityReview; disabled: boolean; onChange: (type: 'LIMIT' | 'MARKET') => void }) {
+  const leg = row.order.orderLegCollection[0]
+  return leg.quantity >= 1 && !Number.isInteger(leg.quantity)
+    ? <label className="flex items-center justify-between gap-2 text-xs text-muted">Order type
+      <select aria-label={`${leg.instrument.symbol} order type`} value={row.order.orderType} disabled={disabled} onChange={event => onChange(event.target.value as 'LIMIT' | 'MARKET')} className="rounded border border-border bg-surface px-2 py-1 text-ink"><option value="LIMIT">Limit</option><option value="MARKET">Market · price varies</option></select>
+    </label>
+    : <p className="text-xs text-muted">{row.order.orderType === 'MARKET' ? 'Market order · price varies' : 'Limit order'}</p>
+}
+
+function MarketNote({ row }: { row: EquityReview }) {
+  return <p className="text-xs text-muted">Market orders have no price cap. Planning reserve: <strong>{usd(equitySpend(row))}</strong> (estimate + 5%). Final cost can be higher. Regular market hours only · preview expires after 60 seconds.</p>
+}
 
 export function AllocationOrders({ items, wholeShares, onUseWholeShares, accounts, orderAccount, setOrderAccount, live, capacity, initialSymbol }: Props) {
   const account = accounts.find(row => row.id === orderAccount)
@@ -118,11 +131,11 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
       window.setTimeout(() => setCopied(current => current === key ? null : current), 1500)
     } catch { setNotice('Copy is unavailable in this browser. Use Export plan to save the order list.') }
   }
-  const line = (item: PlanItem) => `PLAN: BUY ${item.shares} ${item.symbol} LIMIT ${usd(item.price)} · DAY · ${accountName} · ${wholeShares ? '' : 'estimated fractional quantity · '}≈ ${usd(item.spend)}`
+  const line = (item: PlanItem) => `PLAN: BUY ${item.shares} ${item.symbol} ${item.shares < 1 ? 'MARKET (price varies)' : `LIMIT ${usd(item.price)}`} · DAY · ${accountName} · ≈ ${usd(item.spend)}`
   const exportPlan = () => {
     const cell = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`
     const csv = [['Account', 'Action', 'Symbol', 'Quantity', 'Order type', 'Limit price', 'Duration', 'Estimated spend', 'Planning only'],
-      ...items.map(item => [accountName, 'BUY', item.symbol, item.shares, 'LIMIT', item.price.toFixed(2), 'DAY', item.spend.toFixed(2), 'Yes'])]
+      ...items.map(item => [accountName, 'BUY', item.symbol, item.shares, item.shares < 1 ? 'MARKET' : 'LIMIT', item.shares < 1 ? '' : item.price.toFixed(2), 'DAY', item.spend.toFixed(2), 'Yes'])]
       .map(row => row.map(cell).join(',')).join('\r\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
     const link = document.createElement('a'); link.href = url; link.download = 'simonfire-allocation-plan.csv'; link.click()
@@ -151,7 +164,8 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
       if (phase === 'place') await refreshTrading()
       const result = await runEquityOrders(rows, phase, {
         context: () => latest.current, now: Date.now, isActive: active,
-        preview: schwabPreviewOrder, place: schwabPlaceOrder, onUpdate: update,
+        preview: (accountId, id, order, budget) => schwabPreviewOrder(accountId, id, order, undefined, budget),
+        place: schwabPlaceOrder, onUpdate: update,
       })
       if (active() && isBatch) setBatch(current => current?.planKey === capturedPlan
         ? { ...current, rows: result, stage: phase === 'place' ? 'complete' : 'review' } : current)
@@ -183,7 +197,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
   const batchConfirmIssue = batch?.rows.map(row => equityConfirmationIssue(row, context, now, batchSpend)).find(Boolean)
   const batchHasPreviews = !!batch?.rows.length && batch.rows.every(row => row.preview !== undefined)
   const singleHasPreview = review?.preview !== undefined
-  const expired = (row: EquityReview) => !!row.preview && (now < row.preview.checkedAt || now - row.preview.checkedAt >= 600_000)
+  const expired = (row: EquityReview) => !!row.preview && (now < row.preview.checkedAt || now - row.preview.checkedAt >= equityPreviewLife(row))
   const needsNewPreview = !!review && (!singleHasPreview || !review.preview?.executable || expired(review) || review.preview?.fingerprint !== equityFingerprint(review))
   const batchNeedsPreview = !!batch && (!batchHasPreviews || batch.rows.some(row => !row.preview?.executable || expired(row)))
   const fundingNote = capacity
@@ -197,7 +211,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
   }
   const shareModeNotice = !wholeShares && <section aria-label="Fractional-share plan" className="rounded-lg border border-brand/30 bg-brand/5 p-3 text-xs text-muted">
     <strong className="text-ink">Fractional shares selected</strong>
-    <p className="mt-1">This app currently sends whole-share limit orders. Keep fractional amounts for planning, or recalculate the plan for in-app order review.</p>
+    <p className="mt-1">Fractional quantities are kept. Buys of at least one share start as limit orders; smaller buys use market orders with a $1 minimum. Schwab checks eligibility during preview.</p>
     <div className="mt-3 flex flex-wrap items-center gap-3"><Button onClick={useWholeShares} disabled={busy}>Recalculate whole-share plan</Button><a href="https://www.schwab.com/fractional-shares" target="_blank" rel="noreferrer" className="font-medium text-brand">Fractional trading at Schwab ↗</a></div>
     <p className="mt-2 text-faint">Recalculating rounds quantities down, checks the budget again, and saves Whole as your calculator setting. It does not submit orders.</p>
   </section>
@@ -220,7 +234,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
           <Button onClick={exportPlan}><Download size={14} /> Export plan</Button>
         </div>
       </div>
-      <p className="mt-2 text-xs text-muted">Review → Preview with Schwab → Confirm and place. Orders use a day limit price. A preview does not place an order.</p>
+      <p className="mt-2 text-xs text-muted">Review → Preview with Schwab → Confirm and place. Orders are day orders in the regular session. A preview does not place an order.</p>
       <TradingUnlock onChange={() => void refreshTrading()} />
       <div className="my-3 space-y-2 rounded-lg border border-border-soft bg-surface-2/40 p-3 text-xs text-muted">
         {trading.connected !== true && <p>{trading.connected === false ? 'Schwab is disconnected.' : 'Schwab connection status is unavailable.'} <a href={schwabLoginUrl} className="font-semibold text-brand">Connect Schwab</a></p>}
@@ -242,7 +256,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
           return <div key={key} className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-surface-2/40 px-3 py-2.5 text-sm">
             <input type="checkbox" aria-label={`Select ${item.symbol} for review`} checked={selected.has(key)} disabled={busy || accepted} onChange={() => toggleSelected(key)} />
             <span className="text-xs font-semibold text-pos">BUY</span><span className="num font-semibold">{item.shares}</span><span className="font-semibold">{item.symbol}</span>
-            <span className="text-xs text-faint">Limit {usd(item.price)}</span>
+            <span className="text-xs text-faint">{item.shares < 1 ? 'Market · price varies' : `Limit ${usd(item.price)}`}</span>
             <span className="rounded-md px-1.5 py-0.5 text-[10px]" style={{ background: BUCKET_COLOR[item.bucket] + '22', color: BUCKET_COLOR[item.bucket] }}>{item.bucket}</span>
             <span className="num ml-auto">≈ {usd(item.spend)}</span>
             <Button onClick={() => doCopy(key, line(item))}>{copied === key ? <Check size={12} /> : <Copy size={12} />} Copy</Button>
@@ -251,7 +265,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
         })}
       </div>}
 
-      <Modal open={!!review} onClose={() => !busy && setReview(null)} title={review?.orderId ? 'Order submitted' : 'Review Schwab order'} subtitle="Review the account, shares, and limit price before requesting a preview." footer={review && <>
+      <Modal open={!!review} onClose={() => !busy && setReview(null)} title={review?.orderId ? 'Order submitted' : 'Review Schwab order'} subtitle="Review the account, shares, order type and cost before requesting a preview." footer={review && <>
         <Button onClick={() => setReview(null)} disabled={busy}>{review.attempted ? 'Close' : 'Cancel'}</Button>
         {!review.attempted && <Button variant="primary" onClick={() => void execute([review], needsNewPreview ? 'preview' : 'place', false)} disabled={busy || !!(needsNewPreview ? singlePreviewIssue : singleConfirmIssue)}>
           {busy ? <><LoaderCircle size={14} className="animate-spin" /> Working…</> : needsNewPreview ? 'Preview with Schwab' : 'Confirm & place order'}
@@ -263,15 +277,17 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
           <div className="space-y-3 rounded-xl border border-border-soft bg-surface-2/50 p-4">
             <div className="flex justify-between gap-3"><span className="text-muted">Account</span><span>{review.accountId === orderAccount ? accountName : review.accountId}</span></div>
             <div className="flex justify-between"><span className="text-muted">Buy</span><strong>{review.order.orderLegCollection[0].quantity} {review.order.orderLegCollection[0].instrument.symbol}</strong></div>
-            <label className="flex items-center justify-between gap-3"><span className="text-muted">Limit price ($)</span><input aria-label="Limit price" type="number" min="0.01" max="1000000" step="0.01" value={review.order.price} disabled={busy || review.attempted} onChange={event => setReview(editEquityLimit(review, event.target.value, requestId()))} className="num w-28 rounded-lg border border-border bg-surface px-2 py-1 text-right" /></label>
-            <div className="flex justify-between"><span className="text-muted">Maximum purchase</span><strong className="num">{Number.isFinite(equitySpend(review)) ? usd(equitySpend(review)) : 'Enter a valid price'}</strong></div>
-            <p className="text-xs text-faint">Day · Regular session · {wholeShares ? 'Whole shares' : 'Fractional planning quantity'}. Changing the limit price requires a new preview.</p>
+            <OrderType row={review} disabled={busy || !!review.attempted} onChange={type => setReview(editEquityOrderType(review, type, requestId()))} />
+            {review.order.orderType === 'LIMIT' && <label className="flex items-center justify-between gap-3"><span className="text-muted">Limit price ($)</span><input aria-label="Limit price" type="number" min="0.01" max="1000000" step="0.01" value={review.order.price} disabled={busy || review.attempted} onChange={event => setReview(editEquityLimit(review, event.target.value, requestId()))} className="num w-28 rounded-lg border border-border bg-surface px-2 py-1 text-right" /></label>}
+            <div className="flex justify-between"><span className="text-muted">{review.order.orderType === 'MARKET' ? 'Estimated purchase' : 'Maximum purchase'}</span><strong className="num">{Number.isFinite(equityEstimate(review)) ? usd(equityEstimate(review)) : 'Enter a valid price'}</strong></div>
+            {review.order.orderType === 'MARKET' && <MarketNote row={review} />}
+            <p className="text-xs text-faint">Day · Regular session · {Number.isInteger(review.order.orderLegCollection[0].quantity) ? 'Whole shares' : 'Fractional shares'}. Changes require a new preview.</p>
           </div>
-          {capacity && Number.isFinite(equitySpend(review)) && <p className="text-xs text-muted">Projected equity: {pct((1 - capacity.projectedUsage(equitySpend(review))) * 100)} · Minimum 50% for margin accounts.</p>}
+          {capacity && Number.isFinite(equitySpend(review)) && <p className="text-xs text-muted">{review.order.orderType === 'MARKET' ? 'Estimated equity with reserve:' : 'Projected equity:'} {pct((1 - capacity.projectedUsage(equitySpend(review))) * 100)} · Minimum 50% for margin accounts.</p>}
           {(singlePreviewIssue || (singleHasPreview && singleConfirmIssue && !review.attempted)) && <p role="alert" className="text-xs text-neg">{singlePreviewIssue || singleConfirmIssue}</p>}
           {review.preview && <div className="rounded-lg border border-border-soft p-3 text-xs text-muted">
             <strong>{review.preview.executable ? 'Schwab preview received' : 'Schwab preview received · placement blocked'}</strong>
-            <p className="mt-1">{expired(review) ? 'Preview expired. Request a new preview.' : 'Preview is valid for up to 10 minutes. Confirming places this live order.'}</p>
+            <p className="mt-1">{expired(review) ? 'Preview expired. Request a new preview.' : `Preview is valid for up to ${review.order.orderType === 'MARKET' ? '60 seconds' : '10 minutes'}. Confirming places this live order.`}</p>
             <details className="mt-2"><summary className="cursor-pointer">Preview details</summary><pre className="mt-2 overflow-x-auto whitespace-pre-wrap">{JSON.stringify(review.preview.data, null, 2)}</pre></details>
           </div>}
           {review.orderId && <div className="rounded-lg border border-border-soft p-3"><strong className="text-pos">Accepted by Schwab</strong><p className="mt-1 text-xs">Order #{review.orderId} · {review.status}. Acceptance does not mean filled.</p><Button onClick={() => void checkStatus(review)} disabled={busy || !tradingUnlocked}>Check order status</Button></div>}
@@ -279,7 +295,7 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
         </div>}
       </Modal>
 
-      <Modal open={!!batch} onClose={() => !busy && setBatch(null)} title={batch?.stage === 'complete' ? 'Order results' : 'Review selected Schwab orders'} subtitle="Limit orders run one at a time and stop on the first failure. Your selection is kept." width="max-w-3xl" footer={batch && <>
+      <Modal open={!!batch} onClose={() => !busy && setBatch(null)} title={batch?.stage === 'complete' ? 'Order results' : 'Review selected Schwab orders'} subtitle="Orders run one at a time and stop on the first failure. Your selection is kept." width="max-w-3xl" footer={batch && <>
         <Button onClick={() => setBatch(null)} disabled={busy}>{batch.stage === 'complete' ? 'Close' : 'Cancel'}</Button>
         {batch.stage !== 'complete' && <Button variant="primary" onClick={() => void execute(batch.rows, batchNeedsPreview ? 'preview' : 'place', true)} disabled={busy || batch.rows.some(row => row.attempted) || !!(batchNeedsPreview ? batchPreviewIssue : batchConfirmIssue)}>
           {busy ? <><LoaderCircle size={14} className="animate-spin" /> Working…</> : batchNeedsPreview ? `Preview ${batch.rows.length} orders with Schwab` : `Confirm & place ${batch.rows.length} orders`}
@@ -288,14 +304,14 @@ export function AllocationOrders({ items, wholeShares, onUseWholeShares, account
         {batch && <div className="space-y-4 text-sm">
           {shareModeNotice}
           {!tradingUnlocked && <TradingUnlock onChange={() => void refreshTrading()} />}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3"><SummaryMetric label="Account" value={batch.accountName} /><SummaryMetric label="Orders" value={String(batch.rows.length)} /><SummaryMetric label="Maximum purchase" value={Number.isFinite(batchSpend) ? usd(batchSpend) : 'Invalid limit'} /></div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3"><SummaryMetric label="Account" value={batch.accountName} /><SummaryMetric label="Orders" value={String(batch.rows.length)} /><SummaryMetric label={batch.rows.some(row => row.order.orderType === 'MARKET') ? 'Spend incl. market reserves' : 'Maximum purchase'} value={Number.isFinite(batchSpend) ? usd(batchSpend) : 'Invalid limit'} /></div>
           <p className="text-xs text-muted">{fundingNote}</p>
           {(batchPreviewIssue || (batchHasPreviews && batchConfirmIssue && batch.stage !== 'complete')) && <p role="alert" className="text-xs text-neg">{batchPreviewIssue || batchConfirmIssue}</p>}
           <div className="max-h-[48vh] overflow-auto rounded-xl border border-border-soft"><table className="w-full min-w-[560px] text-sm">
-            <thead><tr className="text-left text-xs text-muted"><th className="px-3 py-2">Buy</th><th className="px-3 py-2">Shares</th><th className="px-3 py-2">Limit ($)</th><th className="px-3 py-2">Maximum</th><th className="px-3 py-2">Result</th></tr></thead>
+            <thead><tr className="text-left text-xs text-muted"><th className="px-3 py-2">Buy</th><th className="px-3 py-2">Shares</th><th className="px-3 py-2">Order / price</th><th className="px-3 py-2">Spend / reserve</th><th className="px-3 py-2">Result</th></tr></thead>
             <tbody>{batch.rows.map(row => <tr key={row.key} className="border-t border-border-soft">
               <td className="px-3 py-2 font-semibold">{row.order.orderLegCollection[0].instrument.symbol}</td><td className="num px-3 py-2">{row.order.orderLegCollection[0].quantity}</td>
-              <td className="px-3 py-2"><input aria-label={`${row.order.orderLegCollection[0].instrument.symbol} limit price`} type="number" min="0.01" max="1000000" step="0.01" value={row.order.price} disabled={busy || row.attempted || batch.stage === 'complete'} onChange={event => setBatch(current => current ? { ...current, stage: 'edit', rows: current.rows.map(value => value.key === row.key ? editEquityLimit(value, event.target.value, requestId()) : value) } : current)} className="num w-24 rounded border border-border bg-surface px-2 py-1 text-right" /></td>
+              <td className="px-3 py-2"><OrderType row={row} disabled={busy || !!row.attempted || batch.stage === 'complete'} onChange={type => setBatch(current => current ? { ...current, stage: 'edit', rows: current.rows.map(value => value.key === row.key ? editEquityOrderType(value, type, requestId()) : value) } : current)} />{row.order.orderType === 'LIMIT' ? <input aria-label={`${row.order.orderLegCollection[0].instrument.symbol} limit price`} type="number" min="0.01" max="1000000" step="0.01" value={row.order.price} disabled={busy || row.attempted || batch.stage === 'complete'} onChange={event => setBatch(current => current ? { ...current, stage: 'edit', rows: current.rows.map(value => value.key === row.key ? editEquityLimit(value, event.target.value, requestId()) : value) } : current)} className="num w-24 rounded border border-border bg-surface px-2 py-1 text-right" /> : <MarketNote row={row} />}</td>
               <td className="num px-3 py-2">{Number.isFinite(equitySpend(row)) ? usd(equitySpend(row)) : 'Invalid limit'}</td>
               <td className="px-3 py-2 text-xs">
                 {row.state === 'edit' && 'Ready to preview'}

@@ -281,14 +281,14 @@ async function orderRequest(body: Record<string, unknown>): Promise<SchwabOrderR
   }
 }
 
-export const schwabPreviewOrder = (accountId: string, requestId: string, order: EquityOrder | OptionOrder, survivalPolicy?: SurvivalPolicy) =>
-  orderRequest({ action: 'preview', accountId, requestId, order, survivalPolicy })
+export const schwabPreviewOrder = (accountId: string, requestId: string, order: EquityOrder | OptionOrder, survivalPolicy?: SurvivalPolicy, marketBudget?: number) =>
+  orderRequest({ action: 'preview', accountId, requestId, order, survivalPolicy, marketBudget })
 
 export const schwabPreviewOption = (accountId: string, requestId: string, order: OptionOrder, survivalPolicy?: SurvivalPolicy) =>
   orderRequest({ action: 'preview', accountId, requestId, order, survivalPolicy })
 
-export const schwabPlaceOrder = (accountId: string, requestId: string, order: EquityOrder) =>
-  orderRequest({ action: 'place', accountId, requestId, order, confirm: true })
+export const schwabPlaceOrder = (accountId: string, requestId: string, order: EquityOrder, marketBudget?: number) =>
+  orderRequest({ action: 'place', accountId, requestId, order, marketBudget, confirm: true })
 
 export const schwabPlaceOption = (accountId: string, requestId: string, order: OptionOrder, survivalPolicy?: SurvivalPolicy) =>
   orderRequest({ action: 'place', accountId, requestId, order, survivalPolicy, confirm: true })

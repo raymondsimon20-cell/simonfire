@@ -3,11 +3,11 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createHash } from 'node:crypto'
 import { getStore } from '@netlify/blobs'
-import { accessToken, accountHash, API_BASE, fetchDailyCloses, env, json } from './lib/schwab'
+import { accessToken, accountHash, API_BASE, MARKET_BASE, fetchDailyCloses, env, json } from './lib/schwab'
 
 import { validateSurvivalPolicy, type SurvivalPolicy } from '../../src/lib/survival-policy'
 import { optionPreflight } from './lib/option-preflight'
-import { schwabEquityCapacity, validEquityLimit } from '../../src/lib/equity-order-review'
+import { schwabEquityCapacity, validEquityLimit, validEquityQuantity } from '../../src/lib/equity-order-review'
 import { requireTradingSession } from './lib/trading-auth'
 
 type OrderRequest = {
@@ -18,6 +18,7 @@ type OrderRequest = {
   order?: unknown
   confirm?: boolean
   survivalPolicy?: unknown
+  marketBudget?: unknown
 }
 
 const requestIdPattern = /^[a-f0-9-]{20,64}$/i
@@ -40,7 +41,7 @@ function validateOrder(value: any) {
 
   const leg = value.orderLegCollection[0]
   const symbol = String(leg?.instrument?.symbol ?? '').trim().toUpperCase()
-  const quantity = Number(leg?.quantity)
+  const quantity = leg?.quantity
   const assetType = String(leg?.instrument?.assetType ?? '').toUpperCase()
   const optionKey = symbol.replace(/\s+/g, '')
   const isEquity = assetType === 'EQUITY' && leg?.instruction === 'BUY' && symbolPattern.test(symbol)
@@ -48,8 +49,9 @@ function validateOrder(value: any) {
   const isOption = assetType === 'OPTION' && optionInstruction && optionSymbolPattern.test(optionKey)
   if (!isEquity && !isOption) throw new Error('INVALID_ORDER_LEG')
   if (isOption && value.orderType !== 'LIMIT') throw new Error('OPTION_LIMIT_ORDERS_ONLY')
-  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > (isOption ? 100 : 10_000))
+  if (isOption ? !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 100 : !validEquityQuantity(quantity))
     throw new Error('INVALID_QUANTITY')
+  if (isEquity && value.orderType === 'LIMIT' && quantity < 1) throw new Error('FRACTION_BELOW_ONE_REQUIRES_MARKET')
 
   const normalized: any = {
     session: 'NORMAL',
@@ -71,8 +73,8 @@ function validateOrder(value: any) {
   return normalized
 }
 
-function fingerprint(accountId: string, order: unknown, survivalPolicy?: SurvivalPolicy) {
-  return createHash('sha256').update(JSON.stringify({ accountId, order, survivalPolicy })).digest('hex')
+function fingerprint(accountId: string, order: unknown, survivalPolicy?: SurvivalPolicy, marketBudget?: number) {
+  return createHash('sha256').update(JSON.stringify({ accountId, order, survivalPolicy, marketBudget })).digest('hex')
 }
 
 async function schwabError(res: Response) {
@@ -98,11 +100,46 @@ export interface OrderDependencies {
   fetchDailyCloses?: typeof fetchDailyCloses
 }
 
-async function equityPreflight(deps: OrderDependencies, hash: string, token: string, order: any) {
+async function equityPreflight(deps: OrderDependencies, hash: string, token: string, order: any, marketBudget?: number) {
   const issues: string[] = []
   let maxOrderSpend: number | null = null
-  const spend = order.orderType === 'LIMIT' ? Number(order.price) * order.orderLegCollection[0].quantity : null
-  if (spend == null) issues.push('Use a limit order so the maximum purchase amount can be checked.')
+  const startedAt = deps.now()
+  const leg = order.orderLegCollection[0]
+  const market = order.orderType === 'MARKET'
+  const spend = !market ? Number(order.price) * leg.quantity : marketBudget ?? null
+  let estimatedSpend: number | null = null
+  let quoteTime: number | null = null
+  let regularSessionEnd: number | null = null
+  if (!market && !Number.isInteger(leg.quantity) && spend != null && spend < 1) issues.push('Fractional purchases require at least $1. Adjust the plan and preview again.')
+  if (market) {
+    if (Number.isInteger(leg.quantity) || !validEquityLimit(marketBudget)) issues.push('Use a limit order for whole shares. Fractional market buys require a reviewed spending reserve.')
+    try {
+      const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(startedAt)
+      const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+      const [quoteResponse, hoursResponse] = await Promise.all([
+        deps.fetch(`${MARKET_BASE}/quotes?${new URLSearchParams({ symbols: leg.instrument.symbol, fields: 'quote' })}`, { headers, cache: 'no-store' }),
+        deps.fetch(`${MARKET_BASE}/markets/equity?${new URLSearchParams({ date })}`, { headers, cache: 'no-store' }),
+      ])
+      if (!quoteResponse.ok || !hoursResponse.ok) throw new Error('market data unavailable')
+      const entry = (await quoteResponse.json())[leg.instrument.symbol]
+      const quote = entry?.quote
+      quoteTime = typeof quote?.quoteTime === 'number' && Number.isFinite(quote.quoteTime) ? quote.quoteTime : null
+      const current = quoteTime != null && deps.now() >= quoteTime && deps.now() - quoteTime <= 60_000
+      if (entry?.realtime !== true || !current || typeof quote?.askPrice !== 'number' || !Number.isFinite(quote.askPrice) || quote.askPrice <= 0 || typeof quote?.bidPrice !== 'number' || !Number.isFinite(quote.bidPrice) || quote.bidPrice <= 0 || quote.askPrice < quote.bidPrice) throw new Error('quote unavailable')
+      estimatedSpend = quote.askPrice * leg.quantity
+      if (estimatedSpend < 1) issues.push('Schwab fractional purchases require at least $1 at the current ask. Adjust the plan and preview again.')
+      if (spend != null && estimatedSpend * 1.05 > spend + .000001) issues.push('The live ask plus 5% exceeds your reviewed market reserve. Sync and review an updated plan.')
+      const hours = (await hoursResponse.json()).equity
+      const regularOpen = hours && Object.values(hours).some((value: any) => value?.date === date && value.isOpen === true && Array.isArray(value.sessionHours?.regularMarket)
+        && value.sessionHours.regularMarket.some((session: any) => {
+          const start = Date.parse(session.start), end = Date.parse(session.end)
+          const open = Number.isFinite(start) && Number.isFinite(end) && deps.now() >= start && deps.now() < end
+          if (open) regularSessionEnd = end
+          return open
+        }))
+      if (!regularOpen) issues.push('Fractional market purchases are available during the regular market session. Preview again when the market is open.')
+    } catch { issues.push('A fresh real-time ask and regular-session hours could not be verified. Market purchases are unavailable until refreshed.') }
+  }
   try {
     const response = await deps.fetch(`${API_BASE}/accounts/${encodeURIComponent(hash)}?fields=positions`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, cache: 'no-store',
@@ -115,7 +152,21 @@ async function equityPreflight(deps: OrderDependencies, hash: string, token: str
       if (result.capacity.alreadyOverLimit || (spend != null && spend > maxOrderSpend + .000001)) issues.push('Order exceeds current broker buying power, cash, SMA, or the 50% minimum equity spending limit.')
     }
   } catch { issues.push('Fresh balances for the selected Schwab account are unavailable. No order can be placed.') }
-  return { executable: issues.length === 0 && maxOrderSpend != null && spend != null, checkedAt: deps.now(), spend, maxOrderSpend, issues }
+  if (market && (deps.now() < startedAt || deps.now() - startedAt > 60_000 || quoteTime == null || deps.now() - quoteTime > 60_000)) issues.push('Market evidence expired. Preview again.')
+  if (market && regularSessionEnd != null && deps.now() >= regularSessionEnd) issues.push('The regular market session ended. Preview again when the market is open.')
+  return { executable: issues.length === 0 && maxOrderSpend != null && spend != null, checkedAt: deps.now(), spend, maxOrderSpend, estimatedSpend, quoteTime, issues }
+}
+
+// HTTP 200 can contain a broker refusal. Fractional orders also need a recognized
+// validation result before we enable confirmation; a blank body proves nothing.
+function brokerPreviewIssues(preview: any, fractional: boolean): string[] {
+  const validation = preview?.orderValidationResult
+  if (fractional && (!validation || !Array.isArray(validation.rejects))) return ['Schwab did not return a recognized fractional-order validation. Review this order directly with Schwab.']
+  if (validation?.rejects != null && !Array.isArray(validation.rejects)) return ['Schwab returned an unrecognized order rejection. Review the preview details.']
+  const rejects = validation?.rejects ?? []
+  if (rejects.length) return rejects.slice(0, 50).map((reject: any) => `Schwab: ${typeof reject === 'string' ? reject : String(reject?.message ?? reject?.description ?? reject?.activityMessage ?? JSON.stringify(reject))}`)
+  if (preview?.error || preview?.errors?.length || preview?.status === 'REJECTED') return ['Schwab rejected the preview. Review the broker details before changing the order.']
+  return []
 }
 
 export function createSchwabOrderHandler(deps: OrderDependencies) {
@@ -135,9 +186,14 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
 
       let validatedOrder: any
       let validatedPolicy: SurvivalPolicy | undefined
+      let marketBudget: number | undefined
       if (action === 'preview' || action === 'place') {
         validatedOrder = validateOrder(body.order)
         if (validatedOrder.orderLegCollection[0].instrument.assetType === 'OPTION') validatedPolicy = validateSurvivalPolicy(body.survivalPolicy)
+        else if (validatedOrder.orderType === 'MARKET' && !Number.isInteger(validatedOrder.orderLegCollection[0].quantity)) {
+          if (!validEquityLimit(body.marketBudget) || typeof body.marketBudget !== 'number') return json({ ok: false, error: 'invalid_market_budget' }, 400)
+          marketBudget = body.marketBudget
+        }
       }
       const token = await deps.accessToken()
       const hash = await deps.accountHash(body.accountId, token)
@@ -157,11 +213,11 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
       const order = validatedOrder
       const isOption = order.orderLegCollection[0].instrument.assetType === 'OPTION'
       const survivalPolicy = validatedPolicy
-      const digest = fingerprint(body.accountId, order, survivalPolicy)
+      const digest = fingerprint(body.accountId, order, survivalPolicy, marketBudget)
       const orderStore = deps.store()
 
       if (action === 'preview') {
-        const preflight = isOption ? await optionPreflight(deps, hash, token, order, survivalPolicy!) : await equityPreflight(deps, hash, token, order)
+        const preflight = isOption ? await optionPreflight(deps, hash, token, order, survivalPolicy!) : await equityPreflight(deps, hash, token, order, marketBudget)
         const res = await deps.fetch(`${API_BASE}/accounts/${encodeURIComponent(hash)}/previewOrder`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -170,12 +226,15 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
         if (!res.ok) return json({ ok: false, error: await schwabError(res) }, res.status)
         const text = await res.text()
         const preview = text ? (() => { try { return JSON.parse(text) } catch { return { message: text } } })() : {}
+        preflight.issues.push(...brokerPreviewIssues(preview, !isOption && !Number.isInteger(order.orderLegCollection[0].quantity)))
+        preflight.executable = preflight.executable && preflight.issues.length === 0
         await orderStore.setJSON(`previews/${body.requestId}`, { digest, previewedAt: deps.now(), optionExecutable: isOption && preflight.executable === true, equityExecutable: !isOption && preflight.executable === true })
         return json({ ok: true, preview, preflight })
       }
 
       const preview: any = await orderStore.get(`previews/${body.requestId}`, { type: 'json' })
-      if (!preview || preview.digest !== digest || !Number.isFinite(preview.previewedAt) || deps.now() < preview.previewedAt || deps.now() - preview.previewedAt >= 10 * 60_000)
+      const previewLife = !isOption && order.orderType === 'MARKET' ? 60_000 : 10 * 60_000
+      if (!preview || preview.digest !== digest || !Number.isFinite(preview.previewedAt) || deps.now() < preview.previewedAt || deps.now() - preview.previewedAt >= previewLife)
         return json({ ok: false, error: 'preview_required' }, 409)
 
       let placementPreflight: Awaited<ReturnType<typeof optionPreflight>> | Awaited<ReturnType<typeof equityPreflight>> | undefined
@@ -185,7 +244,7 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
         if (preview.optionExecutable !== true) return json({ ok: false, error: 'preview_required', preflight }, 409)
         placementPreflight = preflight
       } else {
-        const preflight = await equityPreflight(deps, hash, token, order)
+        const preflight = await equityPreflight(deps, hash, token, order, marketBudget)
         if (!preflight.executable) return json({ ok: false, error: 'equity_preflight_unverified', preflight }, 409)
         if (preview.equityExecutable !== true) return json({ ok: false, error: 'preview_required', preflight }, 409)
         placementPreflight = preflight
@@ -219,7 +278,7 @@ export function createSchwabOrderHandler(deps: OrderDependencies) {
       return json({ ok: true, orderId, status: 'ACCEPTED', preflight: placementPreflight }, 201)
     } catch (e: any) {
       const message = String(e?.message ?? e)
-      const known = ['SURVIVAL_POLICY_REQUIRED', 'INVALID_SURVIVAL_POLICY', 'INVALID_ACCOUNT', 'ACCOUNT_NOT_FOUND', 'AMBIGUOUS_ACCOUNT', 'INVALID_ORDER', 'UNSUPPORTED_ORDER', 'INVALID_ORDER_LEG', 'OPTION_LIMIT_ORDERS_ONLY', 'BUY_ORDERS_ONLY', 'INVALID_SYMBOL', 'INVALID_QUANTITY', 'INVALID_PRICE']
+      const known = ['SURVIVAL_POLICY_REQUIRED', 'INVALID_SURVIVAL_POLICY', 'INVALID_ACCOUNT', 'ACCOUNT_NOT_FOUND', 'AMBIGUOUS_ACCOUNT', 'INVALID_ORDER', 'UNSUPPORTED_ORDER', 'INVALID_ORDER_LEG', 'OPTION_LIMIT_ORDERS_ONLY', 'BUY_ORDERS_ONLY', 'INVALID_SYMBOL', 'INVALID_QUANTITY', 'INVALID_PRICE', 'FRACTION_BELOW_ONE_REQUIRES_MARKET']
       if (known.includes(message)) return json({ ok: false, error: message.toLowerCase() }, 400)
       if (message.includes('NOT_CONNECTED')) return json({ ok: false, error: 'not_connected' }, 401)
       if (message.includes('REFRESH_EXPIRED')) return json({ ok: false, error: 'refresh_expired' }, 401)

@@ -465,7 +465,7 @@ export default function Allocation() {
                               <td className="num px-4 py-2 text-right text-pos">+{usd(spend)}</td>
                               <td className="num px-4 py-2 text-right text-muted">{wholeShares ? shares : shares.toFixed(3)}</td>
                               <td className="num px-4 py-2 text-right">{usd(t.price)}</td>
-                              <td className="px-4 py-2 text-right"><Button onClick={()=>openSchwabReview(t.symbol)} disabled={shares<=0||!wholeShares||!balanced||contributionOverCapacity} className="whitespace-nowrap" variant="primary">Review</Button></td>
+                              <td className="px-4 py-2 text-right"><Button onClick={()=>openSchwabReview(t.symbol)} disabled={shares<=0||!balanced||contributionOverCapacity} className="whitespace-nowrap" variant="primary">Review</Button></td>
                             </tr>
                           )
                         })}

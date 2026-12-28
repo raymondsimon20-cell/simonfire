@@ -3,8 +3,8 @@ import { marginCapacity, type MarginCapacity } from './margin'
 export interface EquityBuyOrder {
   session: 'NORMAL'
   duration: 'DAY'
-  orderType: 'LIMIT'
-  price: string
+  orderType: 'LIMIT' | 'MARKET'
+  price?: string
   orderStrategyType: 'SINGLE'
   orderLegCollection: [{ instruction: 'BUY'; quantity: number; instrument: { symbol: string; assetType: 'EQUITY' } }]
 }
@@ -15,6 +15,8 @@ export interface EquityReview {
   planKey: string
   requestId: string
   order: EquityBuyOrder
+  referencePrice: number
+  marketBudget?: number
   state: 'edit' | 'previewing' | 'ready' | 'submitting' | 'accepted' | 'failed' | 'not_attempted'
   preview?: { data: unknown; checkedAt: number; fingerprint: string; executable: boolean; issues: string[] }
   attempted?: boolean
@@ -40,13 +42,25 @@ export function validEquityLimit(value: unknown): boolean {
     && Number(value) >= .01 && Number(value) <= 1_000_000
 }
 
+export function validEquityQuantity(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 10_000
+    && /^\d+(?:\.\d{1,4})?$/.test(String(value))
+}
+
+// A market budget is an application check, never a broker price guarantee.
+export const marketPurchaseBudget = (estimate: number) => Math.ceil(estimate * 1.05 * 100) / 100
+
 export function createEquityReview(input: {
   key: string; accountId: string; planKey: string; requestId: string; symbol: string; quantity: number; price: number
 }): EquityReview {
+  const market = input.quantity > 0 && input.quantity < 1
   return {
     key: input.key, accountId: input.accountId, planKey: input.planKey, requestId: input.requestId, state: 'edit',
+    referencePrice: input.price,
+    ...(market ? { marketBudget: marketPurchaseBudget(input.quantity * input.price) } : {}),
     order: {
-      session: 'NORMAL', duration: 'DAY', orderType: 'LIMIT', price: Number.isFinite(input.price) ? input.price.toFixed(2) : '',
+      session: 'NORMAL', duration: 'DAY', orderType: market ? 'MARKET' : 'LIMIT',
+      ...(!market ? { price: Number.isFinite(input.price) ? input.price.toFixed(2) : '' } : {}),
       orderStrategyType: 'SINGLE',
       orderLegCollection: [{ instruction: 'BUY', quantity: input.quantity, instrument: { symbol: input.symbol.trim().toUpperCase(), assetType: 'EQUITY' } }],
     },
@@ -54,24 +68,39 @@ export function createEquityReview(input: {
 }
 
 export function editEquityLimit(review: EquityReview, price: string, requestId: string): EquityReview {
-  if (review.attempted) return review
+  if (review.attempted || review.order.orderType !== 'LIMIT') return review
   return { ...review, order: { ...review.order, price }, requestId, state: 'edit', preview: undefined, error: undefined }
 }
 
-export const equitySpend = (review: EquityReview) => review.order.orderLegCollection[0].quantity * Number(review.order.price)
-export const equityFingerprint = (review: EquityReview) => JSON.stringify([review.accountId, review.planKey, review.requestId, review.order])
+export function editEquityOrderType(review: EquityReview, orderType: 'LIMIT' | 'MARKET', requestId: string): EquityReview {
+  if (review.attempted || Number.isInteger(review.order.orderLegCollection[0].quantity)) return review
+  if (orderType === 'LIMIT' && review.order.orderLegCollection[0].quantity < 1) return review
+  const { price: _price, ...order } = review.order
+  return { ...review, requestId, state: 'edit', preview: undefined, error: undefined,
+    order: { ...order, orderType, ...(orderType === 'LIMIT' ? { price: review.referencePrice.toFixed(2) } : {}) },
+    marketBudget: orderType === 'MARKET' ? marketPurchaseBudget(review.referencePrice * order.orderLegCollection[0].quantity) : undefined }
+}
+
+export const equityEstimate = (review: EquityReview) => review.order.orderLegCollection[0].quantity * (review.order.orderType === 'MARKET' ? review.referencePrice : Number(review.order.price))
+export const equitySpend = (review: EquityReview) => review.order.orderType === 'MARKET' ? Number(review.marketBudget) : equityEstimate(review)
+export const equityFingerprint = (review: EquityReview) => JSON.stringify([review.accountId, review.planKey, review.requestId, review.order, review.marketBudget])
+export const equityPreviewLife = (review: EquityReview) => review.order.orderType === 'MARKET' ? 60_000 : 600_000
 
 export function equityReviewIssue(review: EquityReview, context: EquityReviewContext, totalSpend = equitySpend(review)): string | undefined {
   if (review.accountId !== context.accountId || review.planKey !== context.planKey) return 'The account or plan changed. Open a new review.'
   if (!context.live) return 'Load a live Schwab sync before requesting a preview.'
   if (!context.accountId) return 'Choose a Schwab account.'
-  if (!context.wholeShares) return 'Choose whole shares before requesting a preview.'
   if (context.connected !== true) return 'Connect Schwab before requesting a preview.'
   if (!context.tradingUnlocked) return 'Unlock trading before requesting a preview or placing an order.'
   const leg = review.order.orderLegCollection[0]
   if (!/^[A-Z0-9][A-Z0-9./-]{0,14}$/.test(leg.instrument.symbol)) return 'The stock symbol is invalid.'
-  if (!Number.isSafeInteger(leg.quantity) || leg.quantity < 1 || leg.quantity > 10_000) return 'Quantity must be 1–10,000 whole shares.'
-  if (review.order.orderType !== 'LIMIT' || !validEquityLimit(review.order.price)) return 'Enter a limit price from $0.01 to $1,000,000 with at most two decimal places.'
+  if (!validEquityQuantity(leg.quantity) || (context.wholeShares && !Number.isInteger(leg.quantity))) return 'Use a positive quantity up to 10,000 shares with at most four decimal places, or recalculate your whole-share plan.'
+  if (!Number.isInteger(leg.quantity) && equityEstimate(review) < 1) return 'Fractional purchases must have an estimated value of at least $1.'
+  if (review.order.orderType === 'MARKET') {
+    if (Number.isInteger(leg.quantity)) return 'Use a limit order for whole shares.'
+    if (!Number.isFinite(review.referencePrice) || review.referencePrice <= 0 || equityEstimate(review) < 1) return 'Fractional purchases must have an estimated value of at least $1.'
+    if (!validEquityLimit(review.marketBudget) || equitySpend(review) < marketPurchaseBudget(equityEstimate(review))) return 'Refresh the plan to reserve 5% for market-price movement.'
+  } else if (review.order.orderType !== 'LIMIT' || leg.quantity < 1 || !validEquityLimit(review.order.price)) return 'Limit orders require at least one share and a price from $0.01 to $1,000,000 with at most two decimal places.'
   if (!Number.isFinite(totalSpend) || totalSpend <= 0) return 'The order total is invalid.'
   if (context.capacity && (!Number.isFinite(context.capacity.maxOrderSpend) || context.capacity.maxOrderSpend < 0)) return 'The account spending limit is unavailable. Refresh the account.'
   if (context.capacity && (context.capacity.alreadyOverLimit || totalSpend > context.capacity.maxOrderSpend + .000001)) return 'The order total exceeds the account spending limit, including the 50% minimum equity rule.'
@@ -84,7 +113,7 @@ export function equityConfirmationIssue(review: EquityReview, context: EquityRev
   if (review.attempted) return 'This order was already attempted. Check Schwab orders before creating another order.'
   const preview = review.preview
   if (!preview || preview.fingerprint !== equityFingerprint(review)) return 'Preview these exact order details with Schwab first.'
-  if (!Number.isFinite(preview.checkedAt) || !Number.isFinite(now) || now < preview.checkedAt || now - preview.checkedAt >= 600_000) return 'The preview expired. Preview again before confirming.'
+  if (!Number.isFinite(preview.checkedAt) || !Number.isFinite(now) || now < preview.checkedAt || now - preview.checkedAt >= equityPreviewLife(review)) return 'The preview expired. Preview again before confirming.'
   if (!preview.executable) return preview.issues.join(' ') || 'Current broker balances could not be verified. Placement is unavailable.'
 }
 
@@ -96,8 +125,8 @@ export interface EquityOrderDependencies {
   context: () => EquityReviewContext
   now: () => number
   isActive: () => boolean
-  preview: (accountId: string, requestId: string, order: EquityBuyOrder) => Promise<EquityResult>
-  place: (accountId: string, requestId: string, order: EquityBuyOrder) => Promise<EquityResult>
+  preview: (accountId: string, requestId: string, order: EquityBuyOrder, marketBudget?: number) => Promise<EquityResult>
+  place: (accountId: string, requestId: string, order: EquityBuyOrder, marketBudget?: number) => Promise<EquityResult>
   onUpdate: (row: EquityReview) => void
 }
 
@@ -134,7 +163,7 @@ export async function runEquityOrders(input: EquityReview[], phase: 'preview' | 
     deps.onUpdate({ ...row })
     const requestedAt = deps.now()
     try {
-      const result = await deps[phase](row.accountId, row.requestId, row.order)
+      const result = await deps[phase](row.accountId, row.requestId, row.order, row.marketBudget)
       if (phase === 'place') {
         if (!result.ok || !result.orderId) throw new Error(equityOrderError(result.error) + '. Check Schwab orders before creating another order.')
         row.state = 'accepted'; row.orderId = result.orderId; row.status = result.status ?? 'ACCEPTED'

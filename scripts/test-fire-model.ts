@@ -1,8 +1,59 @@
 import { strict as assert } from 'node:assert'
-import { projectFire, cleanFireSettings, mergeFireModels, type FireSettings } from '../src/lib/fire-model'
+import { projectFire, cleanFireSettings, mergeFireModels, annualizeFireIncome, resolveFireIncomeSettings, type FireSettings, type FireIncomeFrequency } from '../src/lib/fire-model'
 
 const base: FireSettings = { mode: 'margin', annualSalary: 12000, monthlyExpenses: 500, inflationPct: 0, interestPct: 12, growthPct: 0, months: 12, cutPct: 0, minEquityPct: 25, enforceEquityLimit: true, pauseInvestmentsOverLimit: false, dripKeys: [], milestones: [] }
 const starting = { dripValue: 0, cashValue: 10000, cash: 0, debt: 1000, dripYieldPct: 0, cashYieldPct: 12 }
+const withOtherIncome = cleanFireSettings({ ...base, months: 1, incomeSources: [{ id: 'rent', name: 'Rental income', amount: 500, frequency: 'monthly', enabled: true, startMonth: 1 }] })
+const combinedIncome = projectFire(starting, withOtherIncome)
+assert.equal(combinedIncome.final.gross, 11500, 'Salary and other recurring income must both be invested once')
+assert.equal(combinedIncome.final.debt, 1415, 'Extra income does not also get counted as a dividend or margin repayment')
+assert.equal(combinedIncome.final.net, 10085)
+assert.equal(combinedIncome.final.otherIncome, 500)
+assert.equal(combinedIncome.final.totalIncome, 1500)
+assert.equal(combinedIncome.final.incomeInvested, 1500)
+assert.equal(combinedIncome.final.cumulativeIncome, 1500)
+for (const [frequency, amount, monthly] of [['weekly', 120, 520], ['biweekly', 1200, 2600], ['semimonthly', 1200, 2400], ['monthly', 500, 500], ['yearly', 6000, 500]] as [FireIncomeFrequency, number, number][]) {
+  const settings = cleanFireSettings({ ...base, months: 1, incomeSources: [{ id: frequency, amount, frequency }] })
+  assert.equal(projectFire(starting, settings).final.otherIncome, monthly)
+}
+assert.equal(annualizeFireIncome(1200, 'biweekly'), 31200)
+assert.equal(resolveFireIncomeSettings({ ...base, salarySource: 'manual', annualSalary: 48000 }, 12000).annualSalary, 48000, 'manual income survives updated deposit estimates')
+assert.equal(resolveFireIncomeSettings({ ...base, salarySource: 'manual', annualSalary: 0 }, 12000).annualSalary, 0, 'explicit zero salary is retained')
+assert.equal(resolveFireIncomeSettings({ ...base, salarySource: 'w2-average' }, 24000).annualSalary, 24000)
+assert.equal(resolveFireIncomeSettings(base, 36000).annualSalary, 36000, 'legacy scenarios retain the detected-deposit default')
+assert.equal(resolveFireIncomeSettings({ ...base, annualSalary: 48000 }, undefined).annualSalary, 48000, 'no deposit history does not erase a saved salary')
+const source = { id: 'rent', name: 'Rental income', amount: 500, frequency: 'monthly' as const, enabled: true, startMonth: 2, endMonth: 3 }
+const scheduledIncome = projectFire({ ...starting, debt: 0, cashYieldPct: 0 }, cleanFireSettings({ ...base, interestPct: 0, monthlyExpenses: 0, months: 4, incomeSources: [source], milestones: [{ id: 'retire', month: 3, annualSalary: 0 }] }))
+assert.deepEqual(scheduledIncome.rows.map(row => row.otherIncome), [0, 500, 500, 0])
+assert.deepEqual(scheduledIncome.rows.map(row => row.gross), [11000, 12500, 13000, 13000], 'salary milestones and scheduled other income remain separate')
+const pausedIncome = projectFire({ ...starting, debt: 6000, cashYieldPct: 0 }, cleanFireSettings({ ...base, months: 2, interestPct: 0, minEquityPct: 50, enforceEquityLimit: false, pauseInvestmentsOverLimit: true, incomeSources: [{ ...source, startMonth: 1, endMonth: undefined }] }))
+assert.equal(pausedIncome.rows[0].otherIncomeToMargin, 500)
+assert.equal(pausedIncome.rows[0].otherIncomeInvested, 0)
+assert.equal(pausedIncome.rows[0].debt, 5000)
+assert.equal(pausedIncome.rows[1].investmentPaused, false)
+assert.equal(pausedIncome.rows[1].incomeInvested, 1500)
+assert.equal(pausedIncome.rows[1].cumulativeIncome, 1500)
+const disabledIncome = cleanFireSettings({ ...base, incomeSources: [{ ...source, enabled: false }] })
+assert.equal(projectFire(starting, disabledIncome).rows[1].otherIncome, 0)
+const invalidIncome = cleanFireSettings({ ...base, incomeSources: [source, source, { ...source, id: 'bad-frequency', frequency: 'hourly' }, { ...source, id: 'bad-amount', amount: NaN }, { ...source, id: 'bad-range', startMonth: 5, endMonth: 2 }] })
+assert.equal(invalidIncome.incomeSources?.length, 3, 'duplicate IDs and unknown frequencies cannot double-count income')
+assert.equal(projectFire(starting, invalidIncome).rows[1].otherIncome, 500)
+const incomeSaved = { 'account-391': cleanFireSettings({ ...base, salarySource: 'manual', salaryFrequency: 'biweekly', annualSalary: 48000, incomeSources: [source] }) }
+const legacyIncomeEdit = mergeFireModels(incomeSaved, { 'account-391': { ...base, monthlyExpenses: 700 } })['account-391']
+assert.equal(legacyIncomeEdit.annualSalary, 48000)
+assert.equal(legacyIncomeEdit.salarySource, 'manual')
+assert.equal(legacyIncomeEdit.salaryFrequency, 'biweekly')
+assert.deepEqual(legacyIncomeEdit.incomeSources, incomeSaved['account-391'].incomeSources)
+assert.deepEqual(mergeFireModels(incomeSaved, { 'account-391': { ...incomeSaved['account-391'], incomeSources: [] } })['account-391'].incomeSources, [], 'explicit source removal is saved')
+for (const mode of ['margin', 'cash'] as const) {
+  const projection = projectFire({ ...starting, debt: 1000 }, cleanFireSettings({ ...base, mode, months: 36, growthPct: -3, inflationPct: 2, incomeSources: [source], pauseInvestmentsOverLimit: true }))
+  let net = 9000
+  for (const row of projection.rows) {
+    net += row.totalIncome + row.lumpSum + row.dripDividend + row.cashDividend + row.appreciation - row.expenses - row.interest + row.unfunded
+    assert.ok(Math.abs(net - row.net) < .00001, `${mode} month ${row.month}: salary, other income and dividends conserve net equity`)
+    assert.ok(Math.abs(row.incomeInvested + row.incomeToMargin - row.totalIncome) < .00001)
+  }
+}
 const one = projectFire(starting, { ...base, months: 1 })
 assert.equal(one.rows[0].salary, 1000, 'entire salary goes into assets')
 assert.equal(one.rows[0].cashDividend, 100, 'dividends use opening holdings, not future salary')
